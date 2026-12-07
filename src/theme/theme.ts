@@ -26,10 +26,16 @@ export interface PaisaPalColors {
   warningSoft: string;
   heroBg: string;
   heroBgSecondary: string;
+  heroLossBg: string;
   heroText: string;
   heroTextMuted: string;
+  heroLossTextMuted: string;
   tabBarBg: string;
   tabBarBorder: string;
+  tabBarActive: string;
+  tabBarInactive: string;
+  tabBarActiveBg: string;
+  tabBarActiveBorder: string;
   shadow: string;
 }
 
@@ -59,10 +65,16 @@ export const LIGHT_COLORS: PaisaPalColors = {
   warningSoft: '#FEF3C7',
   heroBg: '#064E3B',
   heroBgSecondary: '#0F766E',
+  heroLossBg: '#7F1D1D',
   heroText: '#FFFFFF',
   heroTextMuted: '#A7F3D0',
+  heroLossTextMuted: '#FECACA',
   tabBarBg: '#FFFFFF',
   tabBarBorder: '#DFEBE7',
+  tabBarActive: '#0F766E',
+  tabBarInactive: '#6E8780',
+  tabBarActiveBg: '#E2F5F0',
+  tabBarActiveBorder: '#B8E6DB',
   shadow: 'rgba(6, 78, 59, 0.08)',
 };
 
@@ -92,10 +104,16 @@ export const DARK_COLORS: PaisaPalColors = {
   warningSoft: '#3B2B0A',
   heroBg: '#09382C',
   heroBgSecondary: '#0F5C53',
+  heroLossBg: '#58131A',
   heroText: '#FFFFFF',
   heroTextMuted: '#A7F3D0',
+  heroLossTextMuted: '#FECACA',
   tabBarBg: '#0B1A17',
   tabBarBorder: '#18332D',
+  tabBarActive: '#2DD4BF',
+  tabBarInactive: '#5E736E',
+  tabBarActiveBg: 'rgba(45, 212, 191, 0.18)',
+  tabBarActiveBorder: 'rgba(45, 212, 191, 0.42)',
   shadow: 'rgba(0, 0, 0, 0.35)',
 };
 

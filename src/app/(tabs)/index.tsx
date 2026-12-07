@@ -1,7 +1,8 @@
-import React, { useMemo } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,6 +10,7 @@ import {
 } from 'react-native';
 import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { AndroidSmsReader } from '@modules/android-sms-reader';
 import {
   AlertCircle,
   ArrowDownLeft,
@@ -41,6 +43,10 @@ import {
   computeCategoryBreakdown,
 } from '@/features/finance/analytics';
 import { formatNpr } from '@/features/finance/currency';
+import {
+  drainBufferedNotifications,
+  scanHistoricalSmsAsync,
+} from '@/features/parser/useAutoIngest';
 import { usePaisaPalTheme } from '@/hooks/usePaisaPalTheme';
 import { usePaisaPalStore } from '@/store/usePaisaPalStore';
 import { RADIUS, SPACING } from '@/theme/theme';
@@ -91,15 +97,37 @@ export default function DashboardScreen() {
     return getReviewQueueCount();
   }, [revision]);
 
-  const maxFlow = Math.max(
-    summary.totalGainPaisa,
-    summary.totalExpenditurePaisa,
-    1
-  );
-  const gainBarPct = Math.round((summary.totalGainPaisa / maxFlow) * 100);
-  const expenseBarPct = Math.round(
-    (summary.totalExpenditurePaisa / maxFlow) * 100
-  );
+  const [refreshing, setRefreshing] = useState(false);
+
+  const isLoss = summary.netSavingsPaisa < 0;
+  const heroCardBg = isLoss ? colors.heroLossBg : colors.heroBg;
+  const heroMutedColor = isLoss
+    ? colors.heroLossTextMuted
+    : colors.heroTextMuted;
+  const heroStatLabelColor = isLoss ? '#FEE2E2' : '#D1FAE5';
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    const startedAt = Date.now();
+    try {
+      drainBufferedNotifications();
+      if (AndroidSmsReader.isAvailable() && AndroidSmsReader.hasPermissions()) {
+        await scanHistoricalSmsAsync(7);
+      }
+      bumpRevision();
+    } catch {
+      bumpRevision();
+    } finally {
+      const elapsed = Date.now() - startedAt;
+      const minDurationMs = 250;
+      if (elapsed < minDurationMs) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, minDurationMs - elapsed)
+        );
+      }
+      setRefreshing(false);
+    }
+  }, [bumpRevision]);
 
   const handleLoadDemo = () => {
     seedSampleNepaliData();
@@ -132,6 +160,16 @@ export default function DashboardScreen() {
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
+        alwaysBounceVertical
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+            progressBackgroundColor={colors.surface}
+          />
+        }
       >
         {/* Top Brand Header */}
         <View style={styles.header}>
@@ -158,26 +196,39 @@ export default function DashboardScreen() {
         <MonthPeriodBar />
 
         {/* Hero Cashflow Summary Card */}
-        <View style={[styles.heroCard, { backgroundColor: colors.heroBg }]}>
+        <View style={[styles.heroCard, { backgroundColor: heroCardBg }]}>
           <View style={styles.heroTopRow}>
             <View>
-              <Text style={[styles.heroLabel, { color: colors.heroTextMuted }]}>
+              <Text style={[styles.heroLabel, { color: heroMutedColor }]}>
                 NET CASHFLOW ({bounds.shortLabel})
               </Text>
               <Text style={[styles.heroNetAmount, { color: colors.heroText }]}>
                 {formatNpr(summary.netSavingsPaisa, {
-                  showSign: true,
                   trimZeroDecimals: true,
                   nepaliDigits,
                 })}
               </Text>
             </View>
 
-            <View style={styles.savingsPill}>
-              <Text style={styles.savingsPillText}>
+            <View
+              style={[
+                styles.savingsPill,
+                isLoss && styles.lossPill,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.savingsPillText,
+                  isLoss && styles.lossPillText,
+                ]}
+              >
                 {summary.totalGainPaisa > 0
-                  ? `${summary.savingsRatePct}% saved`
-                  : 'No gain yet'}
+                  ? isLoss
+                    ? `${Math.abs(summary.savingsRatePct)}% over`
+                    : `${summary.savingsRatePct}% saved`
+                  : isLoss
+                    ? 'Net loss'
+                    : 'No gain yet'}
               </Text>
             </View>
           </View>
@@ -186,7 +237,11 @@ export default function DashboardScreen() {
             <View style={styles.heroStatBox}>
               <View style={styles.heroStatHeader}>
                 <ArrowDownLeft size={15} color="#34D399" />
-                <Text style={styles.heroStatLabel}>Total Gain</Text>
+                <Text
+                  style={[styles.heroStatLabel, { color: heroStatLabelColor }]}
+                >
+                  Total Gain
+                </Text>
               </View>
               <Text style={styles.heroStatValue}>
                 {formatNpr(summary.totalGainPaisa, {
@@ -201,7 +256,11 @@ export default function DashboardScreen() {
             <View style={styles.heroStatBox}>
               <View style={styles.heroStatHeader}>
                 <ArrowUpRight size={15} color="#FCA5A5" />
-                <Text style={styles.heroStatLabel}>Expenditure</Text>
+                <Text
+                  style={[styles.heroStatLabel, { color: heroStatLabelColor }]}
+                >
+                  Expenditure
+                </Text>
               </View>
               <Text style={styles.heroStatValue}>
                 {formatNpr(summary.totalExpenditurePaisa, {
@@ -213,7 +272,7 @@ export default function DashboardScreen() {
           </View>
 
           {summary.totalTransferPaisa > 0 && (
-            <Text style={styles.transferFoot}>
+            <Text style={[styles.transferFoot, { color: heroMutedColor }]}>
               {formatNpr(summary.totalTransferPaisa, {
                 trimZeroDecimals: true,
                 nepaliDigits,
@@ -410,83 +469,6 @@ export default function DashboardScreen() {
             );
           })}
         </ScrollView>
-
-        {/* Gain vs Expenditure Visual Comparison */}
-        {(summary.totalGainPaisa > 0 || summary.totalExpenditurePaisa > 0) && (
-          <View
-            style={[
-              styles.card,
-              {
-                backgroundColor: colors.surface,
-                borderColor: colors.borderSubtle,
-              },
-            ]}
-          >
-            <Text style={[styles.cardTitle, { color: colors.text }]}>
-              Gain vs. Expenditure
-            </Text>
-
-            <View style={styles.barGroup}>
-              <View style={styles.barLabelRow}>
-                <Text style={[styles.barLabel, { color: colors.textSecondary }]}>
-                  Gain (Income)
-                </Text>
-                <Text style={[styles.barValue, { color: colors.gain }]}>
-                  {formatNpr(summary.totalGainPaisa, {
-                    trimZeroDecimals: true,
-                    nepaliDigits,
-                  })}
-                </Text>
-              </View>
-              <View
-                style={[
-                  styles.barTrack,
-                  { backgroundColor: colors.surfaceMuted },
-                ]}
-              >
-                <View
-                  style={[
-                    styles.barFill,
-                    {
-                      width: `${Math.max(gainBarPct, 2)}%`,
-                      backgroundColor: colors.gain,
-                    },
-                  ]}
-                />
-              </View>
-            </View>
-
-            <View style={styles.barGroup}>
-              <View style={styles.barLabelRow}>
-                <Text style={[styles.barLabel, { color: colors.textSecondary }]}>
-                  Expenditure
-                </Text>
-                <Text style={[styles.barValue, { color: colors.expense }]}>
-                  {formatNpr(summary.totalExpenditurePaisa, {
-                    trimZeroDecimals: true,
-                    nepaliDigits,
-                  })}
-                </Text>
-              </View>
-              <View
-                style={[
-                  styles.barTrack,
-                  { backgroundColor: colors.surfaceMuted },
-                ]}
-              >
-                <View
-                  style={[
-                    styles.barFill,
-                    {
-                      width: `${Math.max(expenseBarPct, 2)}%`,
-                      backgroundColor: colors.expense,
-                    },
-                  ]}
-                />
-              </View>
-            </View>
-          </View>
-        )}
 
         {/* Top Spending Categories */}
         {expenseBreakdown.length > 0 && (
@@ -701,6 +683,13 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
+  lossPill: {
+    backgroundColor: 'rgba(252, 165, 165, 0.2)',
+    borderColor: 'rgba(252, 165, 165, 0.45)',
+  },
+  lossPillText: {
+    color: '#FEE2E2',
+  },
   heroSplitRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -845,31 +834,6 @@ const styles = StyleSheet.create({
   cardTitle: {
     fontSize: 15,
     fontWeight: '700',
-  },
-  barGroup: {
-    gap: 6,
-  },
-  barLabelRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  barLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  barValue: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  barTrack: {
-    height: 10,
-    borderRadius: RADIUS.full,
-    overflow: 'hidden',
-  },
-  barFill: {
-    height: '100%',
-    borderRadius: RADIUS.full,
   },
   catList: {
     gap: 12,
