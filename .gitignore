@@ -3,6 +3,11 @@
 # dependencies
 node_modules/
 
+#agents
+.claude/
+AGENTS.md
+IMPLEMENTATION_PLAN.md
+
 # Expo
 .expo/
 dist/
@@ -39,3 +44,4 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
