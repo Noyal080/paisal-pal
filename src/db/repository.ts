@@ -200,6 +200,62 @@ export function updateAccountBalance(accountId: string, newBalancePaisa: number)
   );
 }
 
+export interface UpdateAccountInput {
+  name?: string;
+  balancePaisa?: number;
+  maskedNumber?: string | null;
+  color?: string;
+  isArchived?: boolean;
+}
+
+export function updateAccount(
+  accountId: string,
+  updates: UpdateAccountInput
+): void {
+  const db = getDb();
+  const existing = db.getFirstSync<RawAccountRow>(
+    'SELECT * FROM accounts WHERE id = ?;',
+    [accountId]
+  );
+  if (!existing) return;
+
+  const now = Date.now();
+  const nextName = updates.name?.trim() || existing.name;
+  const balanceChanged = updates.balancePaisa !== undefined;
+  const nextBalance = balanceChanged
+    ? Math.round(updates.balancePaisa!)
+    : existing.balance_paisa;
+  const nextBalanceUpdatedAt = balanceChanged
+    ? now
+    : existing.balance_updated_at;
+  const nextMasked =
+    updates.maskedNumber !== undefined
+      ? updates.maskedNumber?.trim() || null
+      : existing.masked_number;
+  const nextColor = updates.color ?? existing.color;
+  const nextArchived =
+    updates.isArchived !== undefined
+      ? updates.isArchived
+        ? 1
+        : 0
+      : existing.is_archived;
+
+  db.runSync(
+    `UPDATE accounts
+     SET name = ?, balance_paisa = ?, balance_updated_at = ?, masked_number = ?, color = ?, is_archived = ?
+     WHERE id = ?;`,
+    [
+      nextName,
+      nextBalance,
+      nextBalanceUpdatedAt,
+      nextMasked,
+      nextColor,
+      nextArchived,
+      accountId,
+    ]
+  );
+}
+
 export function deleteAccount(accountId: string): void {
   const db = getDb();
   db.runSync('DELETE FROM accounts WHERE id = ?;', [accountId]);
@@ -221,6 +277,8 @@ export function getCategories(type?: 'EXPENSE' | 'INCOME'): CategoryRecord[] {
 export interface TransactionQueryFilter {
   type?: TransactionType | 'ALL';
   accountId?: string | 'ALL';
+  categoryId?: string | 'ALL';
+  source?: TransactionSource | 'ALL';
   search?: string;
 }
 
@@ -256,6 +314,18 @@ export function getTransactionsInRange(
   if (filter.accountId && filter.accountId !== 'ALL') {
     conditions.push('(t.account_id = ? OR t.transfer_to_account_id = ?)');
     params.push(filter.accountId, filter.accountId);
+  }
+  if (filter.categoryId && filter.categoryId !== 'ALL') {
+    if (filter.categoryId === 'UNCATEGORIZED') {
+      conditions.push('t.category_id IS NULL');
+    } else {
+      conditions.push('t.category_id = ?');
+      params.push(filter.categoryId);
+    }
+  }
+  if (filter.source && filter.source !== 'ALL') {
+    conditions.push('t.source = ?');
+    params.push(filter.source);
   }
   if (filter.search && filter.search.trim().length > 0) {
     const q = `%${filter.search.trim()}%`;
@@ -354,6 +424,131 @@ export function createTransaction(input: CreateTransactionInput): string {
   });
 
   return id;
+}
+
+export interface UpdateTransactionInput {
+  merchant?: string;
+  categoryId?: string | null;
+  type?: TransactionType;
+  amountPaisa?: number;
+  note?: string | null;
+  needsReview?: boolean;
+}
+
+export function updateTransaction(
+  transactionId: string,
+  updates: UpdateTransactionInput
+): void {
+  const db = getDb();
+  const now = Date.now();
+
+  db.withTransactionSync(() => {
+    const existing = db.getFirstSync<{
+      account_id: string;
+      transfer_to_account_id: string | null;
+      category_id: string | null;
+      type: TransactionType;
+      amount_paisa: number;
+      merchant: string;
+      note: string | null;
+      needs_review: number;
+    }>(
+      `SELECT account_id, transfer_to_account_id, category_id, type, amount_paisa, merchant, note, needs_review
+       FROM transactions WHERE id = ?;`,
+      [transactionId]
+    );
+
+    if (!existing) return;
+
+    const nextType = updates.type ?? existing.type;
+    const nextAmount =
+      updates.amountPaisa !== undefined
+        ? Math.max(0, Math.round(updates.amountPaisa))
+        : existing.amount_paisa;
+    const nextMerchant = updates.merchant?.trim() || existing.merchant;
+    const nextCategoryId =
+      nextType === 'TRANSFER'
+        ? null
+        : updates.categoryId !== undefined
+          ? updates.categoryId
+          : existing.category_id;
+    const nextNote =
+      updates.note !== undefined ? updates.note?.trim() || null : existing.note;
+    const nextNeedsReview =
+      updates.needsReview !== undefined
+        ? updates.needsReview
+          ? 1
+          : 0
+        : existing.needs_review;
+
+    const balanceRelevantChange =
+      nextType !== existing.type || nextAmount !== existing.amount_paisa;
+
+    if (balanceRelevantChange) {
+      // Reverse old balance effect
+      if (existing.type === 'EXPENSE') {
+        db.runSync(
+          'UPDATE accounts SET balance_paisa = balance_paisa + ?, balance_updated_at = ? WHERE id = ?;',
+          [existing.amount_paisa, now, existing.account_id]
+        );
+      } else if (existing.type === 'INCOME') {
+        db.runSync(
+          'UPDATE accounts SET balance_paisa = balance_paisa - ?, balance_updated_at = ? WHERE id = ?;',
+          [existing.amount_paisa, now, existing.account_id]
+        );
+      } else if (existing.type === 'TRANSFER') {
+        db.runSync(
+          'UPDATE accounts SET balance_paisa = balance_paisa + ?, balance_updated_at = ? WHERE id = ?;',
+          [existing.amount_paisa, now, existing.account_id]
+        );
+        if (existing.transfer_to_account_id) {
+          db.runSync(
+            'UPDATE accounts SET balance_paisa = balance_paisa - ?, balance_updated_at = ? WHERE id = ?;',
+            [existing.amount_paisa, now, existing.transfer_to_account_id]
+          );
+        }
+      }
+
+      // Apply new balance effect
+      if (nextType === 'EXPENSE') {
+        db.runSync(
+          'UPDATE accounts SET balance_paisa = balance_paisa - ?, balance_updated_at = ? WHERE id = ?;',
+          [nextAmount, now, existing.account_id]
+        );
+      } else if (nextType === 'INCOME') {
+        db.runSync(
+          'UPDATE accounts SET balance_paisa = balance_paisa + ?, balance_updated_at = ? WHERE id = ?;',
+          [nextAmount, now, existing.account_id]
+        );
+      } else if (nextType === 'TRANSFER') {
+        db.runSync(
+          'UPDATE accounts SET balance_paisa = balance_paisa - ?, balance_updated_at = ? WHERE id = ?;',
+          [nextAmount, now, existing.account_id]
+        );
+        if (existing.transfer_to_account_id) {
+          db.runSync(
+            'UPDATE accounts SET balance_paisa = balance_paisa + ?, balance_updated_at = ? WHERE id = ?;',
+            [nextAmount, now, existing.transfer_to_account_id]
+          );
+        }
+      }
+    }
+
+    db.runSync(
+      `UPDATE transactions
+       SET merchant = ?, category_id = ?, type = ?, amount_paisa = ?, note = ?, needs_review = ?
+       WHERE id = ?;`,
+      [
+        nextMerchant,
+        nextCategoryId,
+        nextType,
+        nextAmount,
+        nextNote,
+        nextNeedsReview,
+        transactionId,
+      ]
+    );
+  });
 }
 
 export function deleteTransaction(transactionId: string): void {
@@ -646,11 +841,79 @@ export function seedSampleNepaliData(): void {
     source: 'SMS',
   });
 
-  // Sample budgets
-  upsertBudget('cat-food', 8_000_00, 'BS');
-  upsertBudget('cat-groceries', 10_000_00, 'BS');
-  upsertBudget('cat-utilities', 5_000_00, 'BS');
-  upsertBudget('cat-transport', 4_000_00, 'BS');
+  // Historical trailing months (skipBalanceDelta keeps current balances accurate while populating 6-month trend)
+  const historySamples: {
+    daysAgo: number;
+    gain: number;
+    rent: number;
+    groceries: number;
+    food: number;
+    utilities: number;
+  }[] = [
+    { daysAgo: 35, gain: 85_000_00, rent: 18_000_00, groceries: 8_200_00, food: 5_400_00, utilities: 3_100_00 },
+    { daysAgo: 65, gain: 92_000_00, rent: 18_000_00, groceries: 9_600_00, food: 6_800_00, utilities: 2_950_00 },
+    { daysAgo: 95, gain: 85_000_00, rent: 18_000_00, groceries: 7_400_00, food: 4_900_00, utilities: 3_400_00 },
+    { daysAgo: 125, gain: 88_000_00, rent: 18_000_00, groceries: 8_900_00, food: 7_200_00, utilities: 3_050_00 },
+  ];
+
+  for (const h of historySamples) {
+    createTransaction({
+      accountId: nabil.id,
+      categoryId: 'cat-salary',
+      type: 'INCOME',
+      amountPaisa: h.gain,
+      occurredAt: now - h.daysAgo * dayMs,
+      merchant: 'Monthly Salary Credit',
+      source: 'SMS',
+      skipBalanceDelta: true,
+    });
+    createTransaction({
+      accountId: nabil.id,
+      categoryId: 'cat-rent',
+      type: 'EXPENSE',
+      amountPaisa: h.rent,
+      occurredAt: now - (h.daysAgo - 1) * dayMs,
+      merchant: 'Room Rent (ConnectIPS)',
+      source: 'SMS',
+      skipBalanceDelta: true,
+    });
+    createTransaction({
+      accountId: nabil.id,
+      categoryId: 'cat-groceries',
+      type: 'EXPENSE',
+      amountPaisa: h.groceries,
+      occurredAt: now - (h.daysAgo - 3) * dayMs,
+      merchant: 'Bhatbhateni Supermarket',
+      source: 'SMS',
+      skipBalanceDelta: true,
+    });
+    createTransaction({
+      accountId: esewa.id,
+      categoryId: 'cat-food',
+      type: 'EXPENSE',
+      amountPaisa: h.food,
+      occurredAt: now - (h.daysAgo - 5) * dayMs,
+      merchant: 'Foodmandu Order',
+      source: 'NOTIFICATION',
+      skipBalanceDelta: true,
+    });
+    createTransaction({
+      accountId: esewa.id,
+      categoryId: 'cat-utilities',
+      type: 'EXPENSE',
+      amountPaisa: h.utilities,
+      occurredAt: now - (h.daysAgo - 6) * dayMs,
+      merchant: 'WorldLink & NEA Bills',
+      source: 'NOTIFICATION',
+      skipBalanceDelta: true,
+    });
+  }
+
+  // Sample budgets (including one near threshold so budget alert badges are immediately previewable)
+  upsertBudget('cat-food', 8_000_00, 'BS', 80);
+  upsertBudget('cat-groceries', 5_500_00, 'BS', 80);
+  upsertBudget('cat-utilities', 3_200_00, 'BS', 80);
+  upsertBudget('cat-transport', 4_000_00, 'BS', 80);
 }
 
 export function clearAllUserData(): void {

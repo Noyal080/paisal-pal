@@ -1,6 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
-  Alert,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -13,6 +12,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AndroidSmsReader } from '@modules/android-sms-reader';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
@@ -27,20 +27,32 @@ import {
   CalendarModeToggle,
   MonthPeriodBar,
 } from '@/components/CalendarToggle';
+import { CashflowTrendChart } from '@/components/CashflowTrendChart';
+import { CategoryDonutChart } from '@/components/CategoryDonutChart';
+import { ChannelComparisonCard } from '@/components/ChannelComparisonCard';
 import { PaisaPalLogo } from '@/components/PaisaPalLogo';
+import { TopMerchantsCard } from '@/components/TopMerchantsCard';
+import { TransactionEditModal } from '@/components/TransactionEditModal';
 import { TransactionRow } from '@/components/TransactionRow';
 import {
-  deleteTransaction,
   getAccounts,
+  getBudgetsWithSpent,
   getReviewQueueCount,
   getTransactionsInRange,
   seedSampleNepaliData,
 } from '@/db/repository';
 import type { TransactionWithMeta } from '@/db/types';
-import { getMonthBoundsUtc } from '@/features/calendar/bsCalendar';
 import {
+  getMonthBoundsUtc,
+  getTrailingMonthBounds,
+} from '@/features/calendar/bsCalendar';
+import {
+  computeBudgetAlerts,
   computeCashflowSummary,
   computeCategoryBreakdown,
+  computeChannelBreakdown,
+  computeMonthlyTrend,
+  computeTopMerchants,
 } from '@/features/finance/analytics';
 import { formatNpr } from '@/features/finance/currency';
 import {
@@ -83,9 +95,50 @@ export default function DashboardScreen() {
   );
 
   const expenseBreakdown = useMemo(
-    () => computeCategoryBreakdown(transactions, 'EXPENSE').slice(0, 5),
+    () => computeCategoryBreakdown(transactions, 'EXPENSE'),
     [transactions]
   );
+
+  const channelBreakdown = useMemo(
+    () => computeChannelBreakdown(transactions),
+    [transactions]
+  );
+
+  const topMerchants = useMemo(
+    () => computeTopMerchants(transactions, 5),
+    [transactions]
+  );
+
+  const trendBuckets = useMemo(
+    () =>
+      getTrailingMonthBounds(
+        calendarMode,
+        activePeriod.year,
+        activePeriod.month,
+        6,
+        { nepaliDigits }
+      ),
+    [calendarMode, activePeriod.year, activePeriod.month, nepaliDigits]
+  );
+
+  const trendPoints = useMemo(() => {
+    void revision;
+    if (trendBuckets.length === 0) return [];
+    const rangeStart = trendBuckets[0].startMs;
+    const rangeEnd = trendBuckets[trendBuckets.length - 1].endMs;
+    const trendTxs = getTransactionsInRange(rangeStart, rangeEnd);
+    return computeMonthlyTrend(trendTxs, trendBuckets);
+  }, [trendBuckets, revision]);
+
+  const budgetAlerts = useMemo(() => {
+    void revision;
+    const activeBudgets = getBudgetsWithSpent(
+      calendarMode,
+      activePeriod.year,
+      activePeriod.month
+    );
+    return computeBudgetAlerts(activeBudgets);
+  }, [calendarMode, activePeriod.year, activePeriod.month, revision]);
 
   const totalNetBalancePaisa = useMemo(
     () => accounts.reduce((acc, item) => acc + item.balancePaisa, 0),
@@ -98,6 +151,7 @@ export default function DashboardScreen() {
   }, [revision]);
 
   const [refreshing, setRefreshing] = useState(false);
+  const [editingTx, setEditingTx] = useState<TransactionWithMeta | null>(null);
 
   const isLoss = summary.netSavingsPaisa < 0;
   const heroCardBg = isLoss ? colors.heroLossBg : colors.heroBg;
@@ -135,21 +189,14 @@ export default function DashboardScreen() {
   };
 
   const handleInspectTx = (tx: TransactionWithMeta) => {
-    Alert.alert(
-      tx.merchant,
-      `${tx.type} • ${formatNpr(tx.amountPaisa, { nepaliDigits })}\nAccount: ${tx.accountName}${tx.note ? `\nNote: ${tx.note}` : ''}`,
-      [
-        { text: 'Close', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            deleteTransaction(tx.id);
-            bumpRevision();
-          },
-        },
-      ]
-    );
+    setEditingTx(tx);
+  };
+
+  const handlePressMerchant = (merchantName: string) => {
+    router.push({
+      pathname: '/(tabs)/transactions',
+      params: { search: merchantName },
+    });
   };
 
   return (
@@ -372,6 +419,53 @@ export default function DashboardScreen() {
           </Pressable>
         </View>
 
+        {/* Budget Threshold Alert Banner */}
+        {budgetAlerts.totalAlerts > 0 && (
+          <Pressable
+            onPress={() => router.push('/(tabs)/budgets')}
+            style={[
+              styles.reviewBanner,
+              {
+                backgroundColor:
+                  budgetAlerts.exceeded.length > 0
+                    ? colors.expenseSoft
+                    : colors.warningSoft,
+                borderColor:
+                  budgetAlerts.exceeded.length > 0
+                    ? colors.expense
+                    : colors.warning,
+              },
+            ]}
+          >
+            <AlertTriangle
+              size={18}
+              color={
+                budgetAlerts.exceeded.length > 0
+                  ? colors.expense
+                  : colors.warning
+              }
+            />
+            <Text style={[styles.reviewBannerText, { color: colors.text }]}>
+              {budgetAlerts.exceeded.length > 0
+                ? `${budgetAlerts.exceeded[0].categoryName} over budget (${budgetAlerts.exceeded[0].usedPct}%)${budgetAlerts.totalAlerts > 1 ? ` +${budgetAlerts.totalAlerts - 1} more` : ''}`
+                : `${budgetAlerts.warning[0].categoryName} reached ${budgetAlerts.warning[0].usedPct}% of budget${budgetAlerts.totalAlerts > 1 ? ` +${budgetAlerts.totalAlerts - 1} more` : ''}`}
+            </Text>
+            <Text
+              style={[
+                styles.reviewBannerAction,
+                {
+                  color:
+                    budgetAlerts.exceeded.length > 0
+                      ? colors.expense
+                      : colors.warning,
+                },
+              ]}
+            >
+              Vaults →
+            </Text>
+          </Pressable>
+        )}
+
         {/* Review Queue Banner */}
         {reviewCount > 0 && (
           <Pressable
@@ -470,69 +564,32 @@ export default function DashboardScreen() {
           })}
         </ScrollView>
 
-        {/* Top Spending Categories */}
-        {expenseBreakdown.length > 0 && (
-          <View
-            style={[
-              styles.card,
-              {
-                backgroundColor: colors.surface,
-                borderColor: colors.borderSubtle,
-              },
-            ]}
-          >
-            <Text style={[styles.cardTitle, { color: colors.text }]}>
-              Top Expenditure Categories
-            </Text>
-            <View style={styles.catList}>
-              {expenseBreakdown.map((item) => (
-                <View key={item.categoryId} style={styles.catRow}>
-                  <View style={styles.catLabelRow}>
-                    <View style={styles.catDotWrap}>
-                      <View
-                        style={[
-                          styles.catDot,
-                          { backgroundColor: item.color },
-                        ]}
-                      />
-                      <Text
-                        style={[styles.catName, { color: colors.text }]}
-                        numberOfLines={1}
-                      >
-                        {item.categoryName}
-                      </Text>
-                    </View>
-                    <Text style={[styles.catAmt, { color: colors.text }]}>
-                      {formatNpr(item.totalPaisa, {
-                        trimZeroDecimals: true,
-                        nepaliDigits,
-                      })}{' '}
-                      <Text style={{ color: colors.textMuted, fontSize: 12 }}>
-                        ({item.percentage}%)
-                      </Text>
-                    </Text>
-                  </View>
-                  <View
-                    style={[
-                      styles.catBarTrack,
-                      { backgroundColor: colors.surfaceMuted },
-                    ]}
-                  >
-                    <View
-                      style={[
-                        styles.catBarFill,
-                        {
-                          width: `${Math.max(item.percentage, 3)}%`,
-                          backgroundColor: item.color,
-                        },
-                      ]}
-                    />
-                  </View>
-                </View>
-              ))}
-            </View>
-          </View>
-        )}
+        {/* 6-Month Cashflow Trend Chart (AD / BS) */}
+        <CashflowTrendChart
+          points={trendPoints}
+          calendarMode={calendarMode}
+          nepaliDigits={nepaliDigits}
+        />
+
+        {/* Interactive Category Expenditure Donut */}
+        <CategoryDonutChart
+          items={expenseBreakdown}
+          totalPaisa={summary.totalExpenditurePaisa}
+          nepaliDigits={nepaliDigits}
+        />
+
+        {/* Payment Channels Comparison (Banks vs E-Wallets vs Cash) */}
+        <ChannelComparisonCard
+          channels={channelBreakdown}
+          nepaliDigits={nepaliDigits}
+        />
+
+        {/* Top Merchants */}
+        <TopMerchantsCard
+          merchants={topMerchants}
+          nepaliDigits={nepaliDigits}
+          onPressMerchant={handlePressMerchant}
+        />
 
         {/* Recent Activity or Empty State */}
         <View style={styles.sectionHeader}>
@@ -607,6 +664,13 @@ export default function DashboardScreen() {
           </View>
         )}
       </ScrollView>
+
+      <TransactionEditModal
+        transaction={editingTx}
+        visible={editingTx !== null}
+        onClose={() => setEditingTx(null)}
+        onSaved={bumpRevision}
+      />
     </SafeAreaView>
   );
 }
@@ -824,57 +888,6 @@ const styles = StyleSheet.create({
   accBalance: {
     fontSize: 15,
     fontWeight: '800',
-  },
-  card: {
-    borderRadius: RADIUS.lg,
-    borderWidth: 1,
-    padding: SPACING.lg,
-    gap: 12,
-  },
-  cardTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  catList: {
-    gap: 12,
-  },
-  catRow: {
-    gap: 5,
-  },
-  catLabelRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: 8,
-  },
-  catDotWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flex: 1,
-  },
-  catDot: {
-    width: 9,
-    height: 9,
-    borderRadius: 5,
-  },
-  catName: {
-    fontSize: 13,
-    fontWeight: '600',
-    flex: 1,
-  },
-  catAmt: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  catBarTrack: {
-    height: 7,
-    borderRadius: RADIUS.full,
-    overflow: 'hidden',
-  },
-  catBarFill: {
-    height: '100%',
-    borderRadius: RADIUS.full,
   },
   txList: {
     gap: 8,

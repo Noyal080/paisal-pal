@@ -25,6 +25,12 @@ export interface MonthBounds {
   shortLabel: string;
 }
 
+export interface TrailingMonthBucket extends MonthBounds {
+  year: number;
+  month: number;
+  axisLabel: string;
+}
+
 /** Nepal Standard Time is UTC+05:45 (345 minutes ahead of UTC, no DST). */
 export const NPT_OFFSET_MS = (5 * 60 + 45) * 60 * 1000;
 export const MIN_BS_YEAR = 2000;
@@ -327,4 +333,39 @@ export function getDualDateSummary(
     ad: formatDateForMode(timestampMs, 'AD', { compact: true, nepaliDigits }),
     bs: formatDateForMode(timestampMs, 'BS', { compact: true, nepaliDigits }),
   };
+}
+
+/**
+ * Returns `count` consecutive monthly UTC bounds ending at `(year, month)` in
+ * chronological order (oldest -> newest) for both AD and BS calendars.
+ */
+export function getTrailingMonthBounds(
+  mode: CalendarMode,
+  year: number,
+  month: number,
+  count = 6,
+  options: { nepaliDigits?: boolean } = {}
+): TrailingMonthBucket[] {
+  const { nepaliDigits = false } = options;
+  const safeCount = Math.max(1, Math.min(24, Math.floor(count)));
+  const buckets: TrailingMonthBucket[] = [];
+
+  for (let offset = -(safeCount - 1); offset <= 0; offset++) {
+    const p = shiftMonthPeriod({ year, month }, offset, mode);
+    const bounds = getMonthBoundsUtc(mode, p.year, p.month, { nepaliDigits });
+    const axisLabel =
+      mode === 'BS'
+        ? nepaliDigits
+          ? BS_MONTH_NAMES_NP[p.month - 1]
+          : BS_MONTH_SHORT_EN[p.month - 1]
+        : AD_MONTH_SHORT[p.month - 1];
+    buckets.push({
+      ...bounds,
+      year: p.year,
+      month: p.month,
+      axisLabel,
+    });
+  }
+
+  return buckets;
 }

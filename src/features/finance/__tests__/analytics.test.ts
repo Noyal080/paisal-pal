@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { getTrailingMonthBounds, bsDateToUtcTimestamp } from '@/features/calendar/bsCalendar';
 import {
   computeAccountFlow,
+  computeBudgetAlerts,
   computeCashflowSummary,
   computeCategoryBreakdown,
+  computeChannelBreakdown,
+  computeMonthlyTrend,
+  computeTopMerchants,
   type AnalyticsTransactionInput,
 } from '../analytics';
 
@@ -102,5 +107,159 @@ describe('Finance Cashflow & Analytics Engine', () => {
       incomePaisa: 0,
       expensePaisa: 300000,
     });
+  });
+
+  it('aggregates channel breakdown across Banks, E-Wallets, and Cash while excluding transfers', () => {
+    const channels = computeChannelBreakdown(SAMPLE_TXS);
+    expect(channels).toHaveLength(3);
+    expect(channels[0].channel).toBe('BANK');
+    expect(channels[0].expensePaisa).toBe(1200000);
+    expect(channels[0].incomePaisa).toBe(8500000);
+    expect(channels[0].expenseSharePct).toBe(60);
+    expect(channels[0].incomeSharePct).toBe(100);
+
+    const cash = channels.find((c) => c.channel === 'CASH');
+    const wallet = channels.find((c) => c.channel === 'EWALLET');
+    expect(cash?.expenseSharePct).toBe(25);
+    expect(wallet?.expenseSharePct).toBe(15);
+  });
+
+  it('computes top spending merchants case-insensitively and ignores income/transfers', () => {
+    const merchantTxs: AnalyticsTransactionInput[] = [
+      {
+        type: 'EXPENSE',
+        amountPaisa: 450000,
+        merchant: 'Bhatbhateni Supermarket',
+        categoryId: 'cat-groceries',
+        categoryName: 'Groceries',
+        categoryColor: '#84CC16',
+        accountId: 'acc-nabil',
+      },
+      {
+        type: 'EXPENSE',
+        amountPaisa: 150000,
+        merchant: 'bhatbhateni supermarket',
+        categoryId: 'cat-groceries',
+        categoryName: 'Groceries',
+        categoryColor: '#84CC16',
+        accountId: 'acc-nabil',
+      },
+      {
+        type: 'EXPENSE',
+        amountPaisa: 200000,
+        merchant: 'Foodmandu',
+        categoryId: 'cat-food',
+        categoryName: 'Food & Dining',
+        categoryColor: '#F97316',
+        accountId: 'acc-esewa',
+      },
+      {
+        type: 'INCOME',
+        amountPaisa: 9000000,
+        merchant: 'Employer Salary',
+        categoryId: 'cat-salary',
+        accountId: 'acc-nabil',
+      },
+    ];
+
+    const top = computeTopMerchants(merchantTxs, 5);
+    expect(top).toHaveLength(2);
+    expect(top[0]).toMatchObject({
+      merchant: 'Bhatbhateni Supermarket',
+      totalPaisa: 600000,
+      count: 2,
+      percentage: 75,
+    });
+    expect(top[1]).toMatchObject({
+      merchant: 'Foodmandu',
+      totalPaisa: 200000,
+      count: 1,
+      percentage: 25,
+    });
+  });
+
+  it('buckets multi-month BS cashflow trends accurately and excludes transfers', () => {
+    const buckets = getTrailingMonthBounds('BS', 2083, 8, 3); // Ashwin, Kartik, Mangsir 2083
+    const txs: AnalyticsTransactionInput[] = [
+      {
+        type: 'INCOME',
+        amountPaisa: 8000000,
+        occurredAt: bsDateToUtcTimestamp({ year: 2083, month: 6, day: 5 }, 10),
+        categoryId: 'cat-salary',
+        accountId: 'acc-nabil',
+      },
+      {
+        type: 'EXPENSE',
+        amountPaisa: 3000000,
+        occurredAt: bsDateToUtcTimestamp({ year: 2083, month: 6, day: 12 }, 15),
+        categoryId: 'cat-rent',
+        accountId: 'acc-nabil',
+      },
+      {
+        type: 'TRANSFER',
+        amountPaisa: 2500000,
+        occurredAt: bsDateToUtcTimestamp({ year: 2083, month: 7, day: 10 }, 12),
+        categoryId: null,
+        accountId: 'acc-nabil',
+      },
+      {
+        type: 'EXPENSE',
+        amountPaisa: 1200000,
+        occurredAt: bsDateToUtcTimestamp({ year: 2083, month: 8, day: 18 }, 9),
+        categoryId: 'cat-food',
+        accountId: 'acc-esewa',
+      },
+    ];
+
+    const trend = computeMonthlyTrend(txs, buckets);
+    expect(trend).toHaveLength(3);
+    expect(trend[0].gainPaisa).toBe(8000000);
+    expect(trend[0].expensePaisa).toBe(3000000);
+    expect(trend[0].netPaisa).toBe(5000000);
+    // Kartik only had a TRANSFER -> must remain 0/0
+    expect(trend[1].gainPaisa).toBe(0);
+    expect(trend[1].expensePaisa).toBe(0);
+    // Mangsir has 12,000 expense -> -12,000 net
+    expect(trend[2].expensePaisa).toBe(1200000);
+    expect(trend[2].netPaisa).toBe(-1200000);
+  });
+
+  it('classifies exceeded (>=100%) and warning (>=threshold) budget alerts cleanly', () => {
+    const alerts = computeBudgetAlerts([
+      {
+        id: 'b1',
+        categoryName: 'Food',
+        categoryColor: '#F97316',
+        amountPaisa: 500000,
+        spentPaisa: 550000,
+        remainingPaisa: -50000,
+        usedPct: 110,
+        alertThresholdPct: 80,
+      },
+      {
+        id: 'b2',
+        categoryName: 'Utilities',
+        categoryColor: '#EAB308',
+        amountPaisa: 300000,
+        spentPaisa: 255000,
+        remainingPaisa: 45000,
+        usedPct: 85,
+        alertThresholdPct: 80,
+      },
+      {
+        id: 'b3',
+        categoryName: 'Transport',
+        categoryColor: '#3B82F6',
+        amountPaisa: 400000,
+        spentPaisa: 100000,
+        remainingPaisa: 300000,
+        usedPct: 25,
+        alertThresholdPct: 80,
+      },
+    ]);
+
+    expect(alerts.totalAlerts).toBe(2);
+    expect(alerts.exceeded.map((b) => b.id)).toEqual(['b1']);
+    expect(alerts.warning.map((b) => b.id)).toEqual(['b2']);
   });
 });

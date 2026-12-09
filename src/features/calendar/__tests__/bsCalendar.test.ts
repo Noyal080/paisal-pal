@@ -7,6 +7,7 @@ import {
   formatDateForMode,
   getDaysInBsMonth,
   getMonthBoundsUtc,
+  getTrailingMonthBounds,
   shiftMonthPeriod,
   timestampToAd,
   timestampToBs,
@@ -126,5 +127,33 @@ describe('AD <-> BS Calendar Engine (Offline)', () => {
     expect(formatDateForMode(adTs, 'AD', { compact: true })).toBe(
       '5 Dec 2026'
     );
+  });
+
+  it('builds contiguous trailing month buckets across year boundaries for AD and BS', () => {
+    const bsBuckets = getTrailingMonthBounds('BS', 2083, 2, 6);
+    expect(bsBuckets).toHaveLength(6);
+    expect(bsBuckets.map((b) => `${b.year}-${b.month}`)).toEqual([
+      '2082-9',
+      '2082-10',
+      '2082-11',
+      '2082-12',
+      '2083-1',
+      '2083-2',
+    ]);
+    // Contiguous without gaps or overlaps (next.startMs === prev.endMs + 1)
+    for (let i = 1; i < bsBuckets.length; i++) {
+      expect(bsBuckets[i].startMs).toBe(bsBuckets[i - 1].endMs + 1);
+    }
+
+    const adBuckets = getTrailingMonthBounds('AD', 2026, 2, 4);
+    expect(adBuckets.map((b) => b.axisLabel)).toEqual([
+      'Nov',
+      'Dec',
+      'Jan',
+      'Feb',
+    ]);
+    for (let i = 1; i < adBuckets.length; i++) {
+      expect(adBuckets[i].startMs).toBe(adBuckets[i - 1].endMs + 1);
+    }
   });
 });

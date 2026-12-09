@@ -1,8 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -12,11 +15,17 @@ import {
 import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
+  AlertTriangle,
+  Archive,
+  ArchiveRestore,
+  ChevronRight,
   Landmark,
+  Pencil,
   Plus,
   Smartphone,
   Trash2,
   Wallet,
+  X,
 } from 'lucide-react-native';
 import {
   CalendarModeToggle,
@@ -29,14 +38,22 @@ import {
   getAccounts,
   getBudgetsWithSpent,
   getCategories,
+  updateAccount,
   upsertBudget,
 } from '@/db/repository';
 import type { AccountRecord, BudgetStatus } from '@/db/types';
 import { getMonthBoundsUtc } from '@/features/calendar/bsCalendar';
-import { formatNpr, parseAmountToPaisa } from '@/features/finance/currency';
+import { computeBudgetAlerts } from '@/features/finance/analytics';
+import {
+  formatNpr,
+  paisaToNpr,
+  parseAmountToPaisa,
+} from '@/features/finance/currency';
 import { usePaisaPalTheme } from '@/hooks/usePaisaPalTheme';
 import { usePaisaPalStore } from '@/store/usePaisaPalStore';
 import { RADIUS, SPACING } from '@/theme/theme';
+
+const THRESHOLD_PRESETS = [70, 80, 90, 95] as const;
 
 export default function BudgetsScreen() {
   const { colors } = usePaisaPalTheme();
@@ -46,9 +63,21 @@ export default function BudgetsScreen() {
   const revision = usePaisaPalStore((s) => s.revision);
   const bumpRevision = usePaisaPalStore((s) => s.bumpRevision);
 
+  // Budget create/edit modal state
   const [budgetModalOpen, setBudgetModalOpen] = useState(false);
   const [selectedCatId, setSelectedCatId] = useState('cat-food');
   const [budgetAmountInput, setBudgetAmountInput] = useState('');
+  const [alertThresholdPct, setAlertThresholdPct] = useState<number>(80);
+
+  // Account edit modal state
+  const [editingAccount, setEditingAccount] = useState<AccountRecord | null>(
+    null
+  );
+  const [accNameInput, setAccNameInput] = useState('');
+  const [accBalanceInput, setAccBalanceInput] = useState('');
+  const [accMaskedInput, setAccMaskedInput] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   const bounds = useMemo(
     () =>
@@ -58,10 +87,20 @@ export default function BudgetsScreen() {
     [calendarMode, activePeriod.year, activePeriod.month, nepaliDigits]
   );
 
-  const accounts = useMemo(() => {
+  const allAccounts = useMemo(() => {
     void revision;
-    return getAccounts();
+    return getAccounts(true);
   }, [revision]);
+
+  const accounts = useMemo(
+    () => allAccounts.filter((a) => !a.isArchived),
+    [allAccounts]
+  );
+
+  const archivedAccounts = useMemo(
+    () => allAccounts.filter((a) => a.isArchived),
+    [allAccounts]
+  );
 
   const expenseCategories = useMemo(() => {
     void revision;
@@ -77,10 +116,38 @@ export default function BudgetsScreen() {
     );
   }, [calendarMode, activePeriod.year, activePeriod.month, revision]);
 
+  const budgetAlerts = useMemo(() => computeBudgetAlerts(budgets), [budgets]);
+
   const totalNetBalancePaisa = useMemo(
     () => accounts.reduce((sum, a) => sum + a.balancePaisa, 0),
     [accounts]
   );
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    const startedAt = Date.now();
+    bumpRevision();
+    const elapsed = Date.now() - startedAt;
+    if (elapsed < 220) {
+      await new Promise((resolve) => setTimeout(resolve, 220 - elapsed));
+    }
+    setRefreshing(false);
+  }, [bumpRevision]);
+
+  const openNewBudgetModal = () => {
+    setSelectedCatId(expenseCategories[0]?.id ?? 'cat-food');
+    setBudgetAmountInput('');
+    setAlertThresholdPct(80);
+    setBudgetModalOpen(true);
+  };
+
+  const openEditBudgetModal = (b: BudgetStatus) => {
+    setSelectedCatId(b.categoryId);
+    const npr = paisaToNpr(b.amountPaisa);
+    setBudgetAmountInput(Number.isInteger(npr) ? String(npr) : npr.toFixed(2));
+    setAlertThresholdPct(b.alertThresholdPct);
+    setBudgetModalOpen(true);
+  };
 
   const handleSaveBudget = () => {
     const paisa = parseAmountToPaisa(budgetAmountInput);
@@ -88,20 +155,59 @@ export default function BudgetsScreen() {
       Alert.alert('Invalid Amount', 'Please enter a positive NPR budget limit.');
       return;
     }
-    upsertBudget(selectedCatId, paisa, calendarMode);
+    upsertBudget(selectedCatId, paisa, calendarMode, alertThresholdPct);
     setBudgetAmountInput('');
     setBudgetModalOpen(false);
     bumpRevision();
   };
 
+  const openEditAccountModal = (acc: AccountRecord) => {
+    setEditingAccount(acc);
+    setAccNameInput(acc.name);
+    const npr = paisaToNpr(acc.balancePaisa);
+    setAccBalanceInput(Number.isInteger(npr) ? String(npr) : npr.toFixed(2));
+    setAccMaskedInput(acc.maskedNumber ?? '');
+  };
+
+  const handleSaveAccount = () => {
+    if (!editingAccount) return;
+    const trimmedName = accNameInput.trim();
+    if (!trimmedName) {
+      Alert.alert('Missing Name', 'Please enter a vault name.');
+      return;
+    }
+    const parsedBalance = parseAmountToPaisa(accBalanceInput);
+    if (parsedBalance === null) {
+      Alert.alert('Invalid Balance', 'Enter a valid NPR balance amount.');
+      return;
+    }
+    updateAccount(editingAccount.id, {
+      name: trimmedName,
+      balancePaisa: parsedBalance,
+      maskedNumber: accMaskedInput.trim() || null,
+    });
+    setEditingAccount(null);
+    bumpRevision();
+  };
+
+  const handleToggleArchiveAccount = (acc: AccountRecord) => {
+    if (!acc.isArchived && accounts.length <= 1) {
+      Alert.alert('Cannot Archive', 'Keep at least one active vault.');
+      return;
+    }
+    updateAccount(acc.id, { isArchived: !acc.isArchived });
+    setEditingAccount(null);
+    bumpRevision();
+  };
+
   const handleDeleteAccount = (acc: AccountRecord) => {
-    if (accounts.length <= 1) {
+    if (!acc.isArchived && accounts.length <= 1) {
       Alert.alert('Cannot Remove', 'Keep at least one active account.');
       return;
     }
     Alert.alert(
       `Remove ${acc.name}?`,
-      'Deleting this account also removes transactions linked to it.',
+      'Deleting this account also removes transactions linked to it. Consider archiving instead to preserve history.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -109,6 +215,7 @@ export default function BudgetsScreen() {
           style: 'destructive',
           onPress: () => {
             deleteAccount(acc.id);
+            setEditingAccount(null);
             bumpRevision();
           },
         },
@@ -138,10 +245,20 @@ export default function BudgetsScreen() {
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
+        alwaysBounceVertical
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+            progressBackgroundColor={colors.surface}
+          />
+        }
       >
         <View style={styles.header}>
           <Text style={[styles.screenTitle, { color: colors.text }]}>
-            Vaults & Budgets
+            Vaults &amp; Budgets
           </Text>
           <CalendarModeToggle />
         </View>
@@ -159,7 +276,7 @@ export default function BudgetsScreen() {
           </Text>
           <Text style={[styles.netSub, { color: colors.heroTextMuted }]}>
             Across {accounts.length} active{' '}
-            {accounts.length === 1 ? 'vault' : 'vaults'} (Banks, E-Wallets &
+            {accounts.length === 1 ? 'vault' : 'vaults'} (Banks, E-Wallets &amp;
             Cash)
           </Text>
         </View>
@@ -167,7 +284,7 @@ export default function BudgetsScreen() {
         {/* Accounts List */}
         <View style={styles.sectionHeader}>
           <Text style={[styles.sectionTitle, { color: colors.text }]}>
-            Your Banks & E-Wallets
+            Your Banks &amp; E-Wallets
           </Text>
           <Pressable
             onPress={() => router.push('/modals/add-account')}
@@ -191,6 +308,7 @@ export default function BudgetsScreen() {
             return (
               <Pressable
                 key={acc.id}
+                onPress={() => openEditAccountModal(acc)}
                 onLongPress={() => handleDeleteAccount(acc)}
                 style={[
                   styles.accRow,
@@ -219,16 +337,87 @@ export default function BudgetsScreen() {
                   </Text>
                 </View>
 
-                <Text style={[styles.accBal, { color: colors.text }]}>
-                  {formatNpr(acc.balancePaisa, {
-                    trimZeroDecimals: true,
-                    nepaliDigits,
-                  })}
-                </Text>
+                <View style={styles.accRight}>
+                  <Text style={[styles.accBal, { color: colors.text }]}>
+                    {formatNpr(acc.balancePaisa, {
+                      trimZeroDecimals: true,
+                      nepaliDigits,
+                    })}
+                  </Text>
+                  <ChevronRight size={15} color={colors.textMuted} />
+                </View>
               </Pressable>
             );
           })}
         </View>
+
+        {/* Archived Vaults Toggle */}
+        {archivedAccounts.length > 0 && (
+          <View style={styles.archivedWrap}>
+            <Pressable
+              onPress={() => setShowArchived((prev) => !prev)}
+              style={styles.archivedToggle}
+            >
+              <Archive size={14} color={colors.textMuted} />
+              <Text
+                style={[styles.archivedToggleText, { color: colors.textMuted }]}
+              >
+                {showArchived ? 'Hide' : 'Show'} archived vaults (
+                {archivedAccounts.length})
+              </Text>
+            </Pressable>
+
+            {showArchived && (
+              <View style={styles.listGap}>
+                {archivedAccounts.map((acc) => (
+                  <View
+                    key={acc.id}
+                    style={[
+                      styles.accRow,
+                      {
+                        backgroundColor: colors.surfaceMuted,
+                        borderColor: colors.borderSubtle,
+                        opacity: 0.85,
+                      },
+                    ]}
+                  >
+                    <View style={styles.accInfo}>
+                      <Text style={[styles.accName, { color: colors.text }]}>
+                        {acc.name}
+                      </Text>
+                      <Text
+                        style={[styles.accMeta, { color: colors.textMuted }]}
+                      >
+                        Archived •{' '}
+                        {formatNpr(acc.balancePaisa, {
+                          trimZeroDecimals: true,
+                          nepaliDigits,
+                        })}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => handleToggleArchiveAccount(acc)}
+                      style={[
+                        styles.restoreBtn,
+                        { backgroundColor: colors.primarySoft },
+                      ]}
+                    >
+                      <ArchiveRestore size={14} color={colors.primary} />
+                      <Text
+                        style={[
+                          styles.restoreBtnText,
+                          { color: colors.primary },
+                        ]}
+                      >
+                        Restore
+                      </Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+        )}
 
         {/* Monthly Budgets Header */}
         <View style={[styles.sectionHeader, { marginTop: 10 }]}>
@@ -236,7 +425,7 @@ export default function BudgetsScreen() {
             Monthly Budgets ({bounds.shortLabel})
           </Text>
           <Pressable
-            onPress={() => setBudgetModalOpen(true)}
+            onPress={openNewBudgetModal}
             style={[styles.inlineBtn, { backgroundColor: colors.accentGoldSoft }]}
           >
             <Plus size={14} color={colors.accentGold} />
@@ -247,6 +436,55 @@ export default function BudgetsScreen() {
         </View>
 
         <MonthPeriodBar />
+
+        {/* Budget Threshold Alerts Card */}
+        {budgetAlerts.totalAlerts > 0 && (
+          <View
+            style={[
+              styles.alertCard,
+              {
+                backgroundColor:
+                  budgetAlerts.exceeded.length > 0
+                    ? colors.expenseSoft
+                    : colors.warningSoft,
+                borderColor:
+                  budgetAlerts.exceeded.length > 0
+                    ? colors.expense
+                    : colors.warning,
+              },
+            ]}
+          >
+            <View style={styles.alertHeader}>
+              <AlertTriangle
+                size={16}
+                color={
+                  budgetAlerts.exceeded.length > 0
+                    ? colors.expense
+                    : colors.warning
+                }
+              />
+              <Text style={[styles.alertTitle, { color: colors.text }]}>
+                {budgetAlerts.exceeded.length > 0
+                  ? `${budgetAlerts.exceeded.length} ${budgetAlerts.exceeded.length === 1 ? 'budget exceeded' : 'budgets exceeded'}`
+                  : `${budgetAlerts.warning.length} ${budgetAlerts.warning.length === 1 ? 'budget nearing limit' : 'budgets nearing limit'}`}
+              </Text>
+            </View>
+            <View style={styles.alertList}>
+              {[...budgetAlerts.exceeded, ...budgetAlerts.warning].map((b) => (
+                <Text
+                  key={b.id}
+                  style={[styles.alertItem, { color: colors.textSecondary }]}
+                >
+                  • {b.categoryName}: {b.usedPct}% used (
+                  {b.remainingPaisa >= 0
+                    ? `${formatNpr(b.remainingPaisa, { trimZeroDecimals: true, nepaliDigits })} left`
+                    : `over by ${formatNpr(Math.abs(b.remainingPaisa), { trimZeroDecimals: true, nepaliDigits })}`}
+                  )
+                </Text>
+              ))}
+            </View>
+          </View>
+        )}
 
         {budgets.length === 0 ? (
           <View
@@ -267,21 +505,37 @@ export default function BudgetsScreen() {
         ) : (
           <View style={styles.listGap}>
             {budgets.map((b) => {
-              const barColor =
-                b.usedPct >= 100
-                  ? colors.expense
-                  : b.usedPct >= b.alertThresholdPct
-                    ? colors.warning
-                    : colors.gain;
+              const isExceeded = b.usedPct >= 100;
+              const isWarning = !isExceeded && b.usedPct >= b.alertThresholdPct;
+              const barColor = isExceeded
+                ? colors.expense
+                : isWarning
+                  ? colors.warning
+                  : colors.gain;
+              const statusBg = isExceeded
+                ? colors.expenseSoft
+                : isWarning
+                  ? colors.warningSoft
+                  : colors.gainSoft;
+              const statusLabel = isExceeded
+                ? 'Over limit'
+                : isWarning
+                  ? `≥${b.alertThresholdPct}% alert`
+                  : 'On track';
               const clampedPct = Math.min(b.usedPct, 100);
               return (
-                <View
+                <Pressable
                   key={b.id}
+                  onPress={() => openEditBudgetModal(b)}
                   style={[
                     styles.budgetCard,
                     {
                       backgroundColor: colors.surface,
-                      borderColor: colors.borderSubtle,
+                      borderColor: isExceeded
+                        ? colors.expense
+                        : isWarning
+                          ? colors.warning
+                          : colors.borderSubtle,
                     },
                   ]}
                 >
@@ -293,12 +547,30 @@ export default function BudgetsScreen() {
                         size={16}
                         containerSize={34}
                       />
-                      <View>
-                        <Text
-                          style={[styles.budgetCat, { color: colors.text }]}
-                        >
-                          {b.categoryName}
-                        </Text>
+                      <View style={styles.budgetMetaCol}>
+                        <View style={styles.budgetNameRow}>
+                          <Text
+                            style={[styles.budgetCat, { color: colors.text }]}
+                            numberOfLines={1}
+                          >
+                            {b.categoryName}
+                          </Text>
+                          <View
+                            style={[
+                              styles.statusPill,
+                              { backgroundColor: statusBg },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.statusPillText,
+                                { color: barColor },
+                              ]}
+                            >
+                              {statusLabel}
+                            </Text>
+                          </View>
+                        </View>
                         <Text
                           style={[
                             styles.budgetSub,
@@ -312,12 +584,22 @@ export default function BudgetsScreen() {
                       </View>
                     </View>
 
-                    <Pressable
-                      onPress={() => handleDeleteBudget(b)}
-                      hitSlop={8}
-                    >
-                      <Trash2 size={16} color={colors.textMuted} />
-                    </Pressable>
+                    <View style={styles.budgetActions}>
+                      <Pressable
+                        onPress={() => openEditBudgetModal(b)}
+                        hitSlop={8}
+                        accessibilityLabel={`Edit ${b.categoryName} budget`}
+                      >
+                        <Pencil size={15} color={colors.textMuted} />
+                      </Pressable>
+                      <Pressable
+                        onPress={() => handleDeleteBudget(b)}
+                        hitSlop={8}
+                        accessibilityLabel={`Delete ${b.categoryName} budget`}
+                      >
+                        <Trash2 size={15} color={colors.textMuted} />
+                      </Pressable>
+                    </View>
                   </View>
 
                   <View
@@ -358,30 +640,38 @@ export default function BudgetsScreen() {
                       })}
                     </Text>
                   </View>
-                </View>
+                </Pressable>
               );
             })}
           </View>
         )}
       </ScrollView>
 
-      {/* Set Budget Modal */}
+      {/* Set / Edit Budget Modal */}
       <Modal
         visible={budgetModalOpen}
         transparent
         animationType="slide"
         onRequestClose={() => setBudgetModalOpen(false)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
           <View
             style={[
               styles.modalSheet,
               { backgroundColor: colors.surface, borderColor: colors.border },
             ]}
           >
-            <Text style={[styles.modalTitle, { color: colors.text }]}>
-              Set Monthly Budget ({calendarMode})
-            </Text>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>
+                Set Monthly Budget ({calendarMode})
+              </Text>
+              <Pressable onPress={() => setBudgetModalOpen(false)} hitSlop={8}>
+                <X size={19} color={colors.textMuted} />
+              </Pressable>
+            </View>
 
             <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
               Category
@@ -438,6 +728,41 @@ export default function BudgetsScreen() {
               ]}
             />
 
+            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+              Alert Threshold
+            </Text>
+            <View style={styles.thresholdRow}>
+              {THRESHOLD_PRESETS.map((pct) => {
+                const active = alertThresholdPct === pct;
+                return (
+                  <Pressable
+                    key={pct}
+                    onPress={() => setAlertThresholdPct(pct)}
+                    style={[
+                      styles.thresholdChip,
+                      {
+                        backgroundColor: active
+                          ? colors.warningSoft
+                          : colors.surfaceMuted,
+                        borderColor: active
+                          ? colors.warning
+                          : colors.borderSubtle,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.thresholdText,
+                        { color: active ? colors.warning : colors.textSecondary },
+                      ]}
+                    >
+                      {pct}%
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
             <View style={styles.modalActions}>
               <Pressable
                 onPress={() => setBudgetModalOpen(false)}
@@ -460,7 +785,173 @@ export default function BudgetsScreen() {
               </Pressable>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Edit Vault Modal (Rename, Adjust Balance, Archive, Delete) */}
+      <Modal
+        visible={editingAccount !== null}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setEditingAccount(null)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
+          {editingAccount && (
+            <View
+              style={[
+                styles.modalSheet,
+                { backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
+            >
+              <View style={styles.modalHeader}>
+                <View>
+                  <Text style={[styles.modalTitle, { color: colors.text }]}>
+                    Manage Vault
+                  </Text>
+                  <Text style={[styles.modalSub, { color: colors.textMuted }]}>
+                    {editingAccount.type === 'EWALLET'
+                      ? 'E-Wallet'
+                      : editingAccount.type}{' '}
+                    • {editingAccount.providerCode}
+                  </Text>
+                </View>
+                <Pressable onPress={() => setEditingAccount(null)} hitSlop={8}>
+                  <X size={19} color={colors.textMuted} />
+                </Pressable>
+              </View>
+
+              <Text
+                style={[styles.fieldLabel, { color: colors.textSecondary }]}
+              >
+                Vault Name
+              </Text>
+              <TextInput
+                value={accNameInput}
+                onChangeText={setAccNameInput}
+                placeholder="e.g. Nabil Bank Salary"
+                placeholderTextColor={colors.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: colors.surfaceMuted,
+                    color: colors.text,
+                    borderColor: colors.border,
+                  },
+                ]}
+              />
+
+              <Text
+                style={[styles.fieldLabel, { color: colors.textSecondary }]}
+              >
+                Current Balance (NPR)
+              </Text>
+              <TextInput
+                value={accBalanceInput}
+                onChangeText={setAccBalanceInput}
+                placeholder="0"
+                placeholderTextColor={colors.textMuted}
+                keyboardType="decimal-pad"
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: colors.surfaceMuted,
+                    color: colors.text,
+                    borderColor: colors.border,
+                  },
+                ]}
+              />
+
+              <Text
+                style={[styles.fieldLabel, { color: colors.textSecondary }]}
+              >
+                Masked Account / Mobile Suffix (Optional)
+              </Text>
+              <TextInput
+                value={accMaskedInput}
+                onChangeText={setAccMaskedInput}
+                placeholder="e.g. 4821"
+                placeholderTextColor={colors.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: colors.surfaceMuted,
+                    color: colors.text,
+                    borderColor: colors.border,
+                  },
+                ]}
+              />
+
+              <View style={styles.vaultSecondaryRow}>
+                <Pressable
+                  onPress={() => handleToggleArchiveAccount(editingAccount)}
+                  style={[
+                    styles.vaultSecondaryBtn,
+                    {
+                      backgroundColor: colors.surfaceMuted,
+                      borderColor: colors.borderSubtle,
+                    },
+                  ]}
+                >
+                  <Archive size={15} color={colors.textSecondary} />
+                  <Text
+                    style={[
+                      styles.vaultSecondaryText,
+                      { color: colors.textSecondary },
+                    ]}
+                  >
+                    Archive Vault
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => handleDeleteAccount(editingAccount)}
+                  style={[
+                    styles.vaultSecondaryBtn,
+                    {
+                      backgroundColor: colors.expenseSoft,
+                      borderColor: colors.expense,
+                    },
+                  ]}
+                >
+                  <Trash2 size={15} color={colors.expense} />
+                  <Text
+                    style={[
+                      styles.vaultSecondaryText,
+                      { color: colors.expense },
+                    ]}
+                  >
+                    Delete
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.modalActions}>
+                <Pressable
+                  onPress={() => setEditingAccount(null)}
+                  style={[
+                    styles.modalBtn,
+                    { backgroundColor: colors.surfaceMuted },
+                  ]}
+                >
+                  <Text style={[styles.modalBtnText, { color: colors.text }]}>
+                    Cancel
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={handleSaveAccount}
+                  style={[styles.modalBtn, { backgroundColor: colors.primary }]}
+                >
+                  <Text style={[styles.modalBtnText, { color: '#FFFFFF' }]}>
+                    Save Vault
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
@@ -472,8 +963,8 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: SPACING.lg,
-    paddingBottom: 40,
-    gap: SPACING.md,
+    paddingBottom: 36,
+    gap: 12,
   },
   header: {
     flexDirection: 'row',
@@ -497,6 +988,7 @@ const styles = StyleSheet.create({
   netAmount: {
     fontSize: 28,
     fontWeight: '800',
+    letterSpacing: -0.5,
   },
   netSub: {
     fontSize: 12,
@@ -515,7 +1007,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 11,
+    paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: RADIUS.full,
   },
@@ -524,19 +1016,19 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   listGap: {
-    gap: 10,
+    gap: 8,
   },
   accRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 13,
+    gap: 12,
     borderRadius: RADIUS.lg,
     borderWidth: 1,
-    gap: 12,
+    padding: 13,
   },
   accIconBox: {
-    width: 42,
-    height: 42,
+    width: 40,
+    height: 40,
     borderRadius: RADIUS.md,
     alignItems: 'center',
     justifyContent: 'center',
@@ -552,9 +1044,63 @@ const styles = StyleSheet.create({
   accMeta: {
     fontSize: 12,
   },
+  accRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
   accBal: {
     fontSize: 15,
     fontWeight: '800',
+  },
+  archivedWrap: {
+    gap: 8,
+  },
+  archivedToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    paddingVertical: 2,
+  },
+  archivedToggleText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  restoreBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: RADIUS.full,
+  },
+  restoreBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  alertCard: {
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    padding: 12,
+    gap: 6,
+  },
+  alertHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  alertTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  alertList: {
+    gap: 2,
+    paddingLeft: 2,
+  },
+  alertItem: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   emptyCard: {
     borderRadius: RADIUS.lg,
@@ -577,18 +1123,44 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
   },
   budgetTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    flex: 1,
+  },
+  budgetMetaCol: {
+    flex: 1,
+    gap: 2,
+  },
+  budgetNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
   },
   budgetCat: {
     fontSize: 14,
     fontWeight: '700',
   },
+  statusPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: RADIUS.full,
+  },
+  statusPillText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
   budgetSub: {
     fontSize: 12,
+  },
+  budgetActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
   },
   progressTrack: {
     height: 9,
@@ -602,9 +1174,10 @@ const styles = StyleSheet.create({
   budgetFoot: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    alignItems: 'center',
   },
   budgetSpent: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
   },
   budgetLimit: {
@@ -613,32 +1186,40 @@ const styles = StyleSheet.create({
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
+    backgroundColor: 'rgba(0, 0, 0, 0.45)',
     justifyContent: 'flex-end',
   },
   modalSheet: {
     borderTopLeftRadius: RADIUS.xl,
     borderTopRightRadius: RADIUS.xl,
-    borderTopWidth: 1,
+    borderWidth: 1,
     padding: SPACING.xl,
     gap: 12,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 10,
   },
   modalTitle: {
     fontSize: 18,
     fontWeight: '800',
   },
+  modalSub: {
+    fontSize: 12,
+    marginTop: 2,
+  },
   fieldLabel: {
     fontSize: 12,
     fontWeight: '700',
-    marginTop: 4,
   },
   catPickRow: {
     gap: 8,
-    paddingVertical: 4,
   },
   catPickChip: {
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRadius: RADIUS.full,
   },
   catPickText: {
@@ -646,22 +1227,56 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   input: {
-    height: 46,
+    borderWidth: 1,
+    borderRadius: RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  thresholdRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  thresholdChip: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 8,
     borderRadius: RADIUS.md,
     borderWidth: 1,
-    paddingHorizontal: 14,
-    fontSize: 16,
+  },
+  thresholdText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  vaultSecondaryRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 2,
+  },
+  vaultSecondaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+  },
+  vaultSecondaryText: {
+    fontSize: 13,
     fontWeight: '700',
   },
   modalActions: {
     flexDirection: 'row',
     gap: 10,
-    marginTop: 8,
+    marginTop: 4,
   },
   modalBtn: {
     flex: 1,
     alignItems: 'center',
-    paddingVertical: 13,
+    paddingVertical: 12,
     borderRadius: RADIUS.md,
   },
   modalBtnText: {
