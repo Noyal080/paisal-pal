@@ -18,11 +18,17 @@ import {
   ScanSearch,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react-native';
 import { AndroidNotificationListener } from '@modules/android-notification-listener';
 import { AndroidSmsReader } from '@modules/android-sms-reader';
-import { getCategories, getMerchantRules } from '@/db/repository';
+import {
+  createMerchantRule,
+  getCategories,
+  getMerchantRules,
+} from '@/db/repository';
 import { formatDateForMode } from '@/features/calendar/bsCalendar';
+import type { TransactionType } from '@/features/finance/analytics';
 import { formatNpr } from '@/features/finance/currency';
 import {
   ingestRawMessages,
@@ -61,6 +67,11 @@ const SAMPLE_MESSAGES = [
     body: 'A/C 075***1122 debited with NPR 5,000.00 on 2083/08/19 for ATM Withdrawal at Putalisadak. Bal: NPR 22,500.00',
   },
   {
+    label: 'Sahakari Co-op',
+    sender: 'SajhaSahakari',
+    body: 'Dear Member, Your A/C 104***89 is debited by NPR 3,200.00 at New Road Pasal on 2083-08-21. Avail Bal: NPR 18,450.00',
+  },
+  {
     label: 'OTP Test',
     sender: 'NICASIA',
     body: 'Your OTP for eSewa fund transfer is 482910. Valid for 5 mins. Do not share with anyone.',
@@ -71,18 +82,30 @@ export default function ImportMessagesModal() {
   const { colors } = usePaisaPalTheme();
   const calendarMode = usePaisaPalStore((s) => s.calendarMode);
   const nepaliDigits = usePaisaPalStore((s) => s.nepaliDigits);
+  const revision = usePaisaPalStore((s) => s.revision);
   const bumpRevision = usePaisaPalStore((s) => s.bumpRevision);
 
   const [tab, setTab] = useState<'AUTO' | 'PASTE'>('AUTO');
   const [selectedDays, setSelectedDays] = useState<number | null>(90);
   const [scanning, setScanning] = useState(false);
   const [scannedCount, setScannedCount] = useState(0);
+  const [scanStageLabel, setScanStageLabel] = useState('Reading SMS inbox...');
   const [lastReport, setLastReport] = useState<IngestReport | null>(null);
   const [permTick, setPermTick] = useState(0);
 
-  // Paste tab state
+  // Paste & Rule Trainer tab state
   const [senderInput, setSenderInput] = useState('');
   const [bodyInput, setBodyInput] = useState('');
+  const [previewTimestampMs] = useState(() => Date.now());
+  const [rulePatternOverride, setRulePatternOverride] = useState<string | null>(
+    null
+  );
+  const [ruleTypeOverride, setRuleTypeOverride] =
+    useState<TransactionType | null>(null);
+  const [ruleCategoryOverride, setRuleCategoryOverride] = useState<
+    string | null
+  >(null);
+  const [ruleSavedBanner, setRuleSavedBanner] = useState<string | null>(null);
 
   const smsAvailable = AndroidSmsReader.isAvailable();
   const smsGranted = useMemo(() => {
@@ -96,13 +119,17 @@ export default function ImportMessagesModal() {
     return AndroidNotificationListener.isEnabled();
   }, [permTick]);
 
+  const allCategories = useMemo(() => getCategories(), []);
   const categoriesById = useMemo(() => {
     const map = new Map<string, string>();
-    for (const c of getCategories()) map.set(c.id, c.name);
+    for (const c of allCategories) map.set(c.id, c.name);
     return map;
-  }, []);
+  }, [allCategories]);
 
-  const customRules = useMemo(() => getMerchantRules(), []);
+  const customRules = useMemo(() => {
+    void revision;
+    return getMerchantRules();
+  }, [revision]);
 
   const livePreview = useMemo(() => {
     if (!bodyInput.trim()) return null;
@@ -111,12 +138,63 @@ export default function ImportMessagesModal() {
         id: 'preview',
         sender: senderInput.trim() || 'Pasted',
         body: bodyInput.trim(),
-        receivedAt: Date.now(),
+        receivedAt: previewTimestampMs,
         source: 'IMPORT',
       },
       customRules
     );
-  }, [senderInput, bodyInput, customRules]);
+  }, [senderInput, bodyInput, previewTimestampMs, customRules]);
+
+  const parsedCandidate =
+    livePreview?.status === 'PARSED' ? livePreview.candidate : null;
+
+  const rulePatternInput = rulePatternOverride ?? parsedCandidate?.merchant ?? '';
+  const ruleType: TransactionType =
+    ruleTypeOverride ?? parsedCandidate?.type ?? 'EXPENSE';
+  const defaultCatForType =
+    ruleType === 'INCOME' ? 'cat-other-income' : 'cat-other-expense';
+  const ruleCategoryId =
+    ruleCategoryOverride ?? parsedCandidate?.categoryId ?? defaultCatForType;
+
+  const filteredRuleCategories = useMemo(() => {
+    const target = ruleType === 'INCOME' ? 'INCOME' : 'EXPENSE';
+    return allCategories.filter((c) => c.type === target);
+  }, [allCategories, ruleType]);
+
+  const resetRuleTrainerOverrides = () => {
+    setRulePatternOverride(null);
+    setRuleTypeOverride(null);
+    setRuleCategoryOverride(null);
+    setRuleSavedBanner(null);
+  };
+
+  const handleSaveTrainedRule = () => {
+    const pattern = rulePatternInput.trim();
+    if (pattern.length < 2) {
+      Alert.alert(
+        'Pattern Too Short',
+        'Enter at least 2 characters for the merchant or cooperative keyword.'
+      );
+      return;
+    }
+
+    const fallbackCatId =
+      ruleType === 'INCOME' ? 'cat-other-income' : 'cat-other-expense';
+    const validCatId =
+      ruleType === 'TRANSFER'
+        ? fallbackCatId
+        : filteredRuleCategories.some((c) => c.id === ruleCategoryId)
+          ? ruleCategoryId
+          : (filteredRuleCategories[0]?.id ?? fallbackCatId);
+
+    createMerchantRule(pattern, validCatId, ruleType);
+    bumpRevision();
+    const catName =
+      ruleType === 'TRANSFER'
+        ? 'Self-Transfer'
+        : (categoriesById.get(validCatId) ?? 'Category');
+    setRuleSavedBanner(`Rule saved: "${pattern}" → ${catName} (${ruleType})`);
+  };
 
   const handleRequestSms = async () => {
     const ok = await AndroidSmsReader.requestPermissionsAsync();
@@ -152,10 +230,12 @@ export default function ImportMessagesModal() {
 
     setScanning(true);
     setScannedCount(0);
+    setScanStageLabel('Reading SMS inbox...');
     try {
-      const smsReport = await scanHistoricalSmsAsync(selectedDays, (n) =>
-        setScannedCount(n)
-      );
+      const smsReport = await scanHistoricalSmsAsync(selectedDays, (n, stage) => {
+        setScannedCount(n);
+        if (stage) setScanStageLabel(stage);
+      });
       const notifReport = drainBufferedNotifications();
       const combined: IngestReport = {
         scanned: smsReport.scanned + notifReport.scanned,
@@ -174,6 +254,8 @@ export default function ImportMessagesModal() {
             ...notifReport.accountsDetected,
           ])
         ),
+        durationMs:
+          (smsReport.durationMs ?? 0) + (notifReport.durationMs ?? 0),
       };
       setLastReport(combined);
       bumpRevision();
@@ -293,13 +375,35 @@ export default function ImportMessagesModal() {
               { color: tab === 'PASTE' ? '#FFFFFF' : colors.textSecondary },
             ]}
           >
-            Paste & Test SMS
+            Test &amp; Train Rule
           </Text>
         </Pressable>
       </View>
 
       {tab === 'AUTO' ? (
         <>
+          {/* Google Play Prominent Privacy Disclosure */}
+          <View
+            style={[
+              styles.disclosureCard,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.borderSubtle,
+              },
+            ]}
+          >
+            <Text style={[styles.disclosureTitle, { color: colors.text }]}>
+              Permission Disclosure (100% Local Processing)
+            </Text>
+            <Text style={[styles.disclosureBody, { color: colors.textMuted }]}>
+              PaisaPal reads bank SMS and whitelisted e-wallet notifications
+              solely on your phone to calculate your offline Expense, Gain, and
+              account balances. OTPs, MPINs, and non-financial messages are
+              dropped immediately and never saved or uploaded. Both permissions
+              are optional — you can always use manual entry or Paste SMS.
+            </Text>
+          </View>
+
           {/* Android Permission Cards */}
           <View
             style={[
@@ -455,7 +559,7 @@ export default function ImportMessagesModal() {
               )}
               <Text style={styles.primaryActionText}>
                 {scanning
-                  ? `Scanning (${scannedCount} messages)...`
+                  ? `${scanStageLabel} (${scannedCount})`
                   : 'Scan Bank & E-Wallet Messages'}
               </Text>
             </Pressable>
@@ -480,6 +584,9 @@ export default function ImportMessagesModal() {
               </View>
               <Text style={[styles.reportLine, { color: colors.textSecondary }]}>
                 • Messages scanned: {lastReport.scanned}
+                {lastReport.durationMs !== undefined
+                  ? ` (${lastReport.durationMs}ms)`
+                  : ''}
               </Text>
               <Text style={[styles.reportLine, { color: colors.gain }]}>
                 • New transactions imported: {lastReport.imported}
@@ -517,6 +624,7 @@ export default function ImportMessagesModal() {
                 onPress={() => {
                   setSenderInput(sample.sender);
                   setBodyInput(sample.body);
+                  resetRuleTrainerOverrides();
                 }}
                 style={[
                   styles.sampleChip,
@@ -556,7 +664,10 @@ export default function ImportMessagesModal() {
           </Text>
           <TextInput
             value={bodyInput}
-            onChangeText={setBodyInput}
+            onChangeText={(text) => {
+              setBodyInput(text);
+              resetRuleTrainerOverrides();
+            }}
             placeholder="Paste any Nepali bank SMS or eSewa/Khalti notification here..."
             placeholderTextColor={colors.textMuted}
             multiline
@@ -673,6 +784,20 @@ export default function ImportMessagesModal() {
                     </Text>
                   )}
                   <Text style={[styles.reportLine, { color: colors.textMuted }]}>
+                    Provider Match:{' '}
+                    {livePreview.candidate.providerCode === 'GENERIC_NP'
+                      ? 'Generic Nepali Fallback (Cooperative / Unlisted Bank)'
+                      : `Registered (${livePreview.candidate.providerCode})`}
+                  </Text>
+                  <Text style={[styles.reportLine, { color: colors.textMuted }]}>
+                    Matched Rule: {livePreview.candidate.matchedRuleName}
+                  </Text>
+                  {livePreview.candidate.referenceId && (
+                    <Text style={[styles.reportLine, { color: colors.textMuted }]}>
+                      Ref ID: {livePreview.candidate.referenceId}
+                    </Text>
+                  )}
+                  <Text style={[styles.reportLine, { color: colors.textMuted }]}>
                     Confidence: {Math.round(livePreview.candidate.confidenceScore * 100)}%
                     {livePreview.candidate.needsReview
                       ? ' • Will queue for review'
@@ -691,9 +816,190 @@ export default function ImportMessagesModal() {
                     <Text style={[styles.permSub, { color: colors.textMuted }]}>
                       {livePreview.detail}
                     </Text>
+                    {livePreview.reason !== 'OTP_OR_SENSITIVE' && (
+                      <Pressable
+                        onPress={() => router.push('/modals/add-transaction')}
+                        style={[
+                          styles.manualFallbackBtn,
+                          { backgroundColor: colors.primarySoft },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.manualFallbackText,
+                            { color: colors.primary },
+                          ]}
+                        >
+                          Record Manually Instead →
+                        </Text>
+                      </Pressable>
+                    )}
                   </View>
                 </View>
               )}
+            </View>
+          )}
+
+          {/* Train Custom Categorization Rule directly from Pasted SMS */}
+          {parsedCandidate && (
+            <View
+              style={[
+                styles.card,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.borderSubtle,
+                },
+              ]}
+            >
+              <View style={styles.reportHead}>
+                <Sparkles size={17} color={colors.accentGold} />
+                <Text style={[styles.cardTitle, { color: colors.text }]}>
+                  Train Rule for Future Alerts
+                </Text>
+              </View>
+              <Text style={[styles.permSub, { color: colors.textMuted }]}>
+                Teach PaisaPal how to automatically categorize this merchant or
+                cooperative in future SMS &amp; push notifications.
+              </Text>
+
+              <Text style={[styles.label, { color: colors.textSecondary }]}>
+                Match Keyword (Merchant or Cooperative Name)
+              </Text>
+              <TextInput
+                value={rulePatternInput}
+                onChangeText={setRulePatternOverride}
+                placeholder="e.g. New Road Pasal or Sajha Sahakari"
+                placeholderTextColor={colors.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: colors.background,
+                    borderColor: colors.border,
+                    color: colors.text,
+                  },
+                ]}
+              />
+
+              <Text style={[styles.label, { color: colors.textSecondary }]}>
+                Rule Type
+              </Text>
+              <View style={styles.windowRow}>
+                {(['EXPENSE', 'INCOME', 'TRANSFER'] as const).map((t) => {
+                  const active = ruleType === t;
+                  return (
+                    <Pressable
+                      key={t}
+                      onPress={() => {
+                        setRuleTypeOverride(t);
+                        if (t === 'INCOME') setRuleCategoryOverride('cat-other-income');
+                        if (t === 'EXPENSE') setRuleCategoryOverride('cat-other-expense');
+                      }}
+                      style={[
+                        styles.windowChip,
+                        {
+                          backgroundColor: active
+                            ? colors.primary
+                            : colors.surfaceMuted,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.windowChipText,
+                          {
+                            color: active ? '#FFFFFF' : colors.textSecondary,
+                          },
+                        ]}
+                      >
+                        {t === 'INCOME'
+                          ? 'Gain'
+                          : t === 'TRANSFER'
+                            ? 'Transfer'
+                            : 'Expense'}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {ruleType !== 'TRANSFER' && (
+                <>
+                  <Text style={[styles.label, { color: colors.textSecondary }]}>
+                    Assign Category
+                  </Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.catChipRow}
+                  >
+                    {filteredRuleCategories.map((cat) => {
+                      const active = ruleCategoryId === cat.id;
+                      return (
+                        <Pressable
+                          key={cat.id}
+                          onPress={() => setRuleCategoryOverride(cat.id)}
+                          style={[
+                            styles.catChip,
+                            {
+                              backgroundColor: active
+                                ? colors.primary
+                                : colors.surfaceMuted,
+                              borderColor: active
+                                ? colors.primary
+                                : colors.borderSubtle,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.catChipText,
+                              {
+                                color: active
+                                  ? '#FFFFFF'
+                                  : colors.textSecondary,
+                              },
+                            ]}
+                          >
+                            {cat.name}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                </>
+              )}
+
+              {ruleSavedBanner && (
+                <View
+                  style={[
+                    styles.savedRulePill,
+                    { backgroundColor: colors.gainSoft },
+                  ]}
+                >
+                  <CheckCircle2 size={14} color={colors.gain} />
+                  <Text style={[styles.savedRuleText, { color: colors.gain }]}>
+                    {ruleSavedBanner}
+                  </Text>
+                </View>
+              )}
+
+              <Pressable
+                onPress={handleSaveTrainedRule}
+                style={[
+                  styles.trainBtn,
+                  {
+                    backgroundColor: colors.accentGoldSoft,
+                    borderColor: colors.accentGold,
+                  },
+                ]}
+              >
+                <Sparkles size={15} color={colors.accentGold} />
+                <Text
+                  style={[styles.trainBtnText, { color: colors.accentGold }]}
+                >
+                  Save Rule &amp; Re-Test Preview
+                </Text>
+              </Pressable>
             </View>
           )}
 
@@ -838,5 +1144,48 @@ const styles = StyleSheet.create({
   },
   badgeText: { fontSize: 11, fontWeight: '800' },
   blockedRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  blockedText: { flex: 1, gap: 2 },
+  blockedText: { flex: 1, gap: 4 },
+  disclosureCard: {
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    padding: SPACING.md,
+    gap: 4,
+  },
+  disclosureTitle: { fontSize: 13, fontWeight: '800' },
+  disclosureBody: { fontSize: 12, lineHeight: 17 },
+  manualFallbackBtn: {
+    alignSelf: 'flex-start',
+    marginTop: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: RADIUS.md,
+  },
+  manualFallbackText: { fontSize: 12, fontWeight: '700' },
+  catChipRow: { gap: 8, paddingVertical: 2 },
+  catChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: RADIUS.full,
+    borderWidth: 1,
+  },
+  catChipText: { fontSize: 12, fontWeight: '700' },
+  savedRulePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: RADIUS.md,
+  },
+  savedRuleText: { flex: 1, fontSize: 12, fontWeight: '700' },
+  trainBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 11,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+  },
+  trainBtnText: { fontSize: 13, fontWeight: '800' },
 });

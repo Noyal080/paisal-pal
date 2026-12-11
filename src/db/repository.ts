@@ -1,5 +1,10 @@
 import type { CalendarMode } from '@/features/calendar/bsCalendar';
 import { getMonthBoundsUtc } from '@/features/calendar/bsCalendar';
+import {
+  EXPORTABLE_PREFERENCE_KEYS,
+  type BackupMerchantRuleRecord,
+  type VaultBackupPayload,
+} from '@/features/backup/backupService';
 import type {
   AccountType,
   TransactionSource,
@@ -8,9 +13,11 @@ import type {
 import { getDb, seedDefaultData } from './database';
 import type {
   AccountRecord,
+  BudgetRecord,
   BudgetStatus,
   CategoryRecord,
   MerchantRuleRecord,
+  TransactionRecord,
   TransactionWithMeta,
 } from './types';
 
@@ -364,65 +371,77 @@ export interface CreateTransactionInput {
   note?: string | null;
   /** Skip balance delta when account balance was explicitly set from parsed Avail Bal */
   skipBalanceDelta?: boolean;
+  /** Internal flag when caller already holds an active SQLite transaction */
+  inActiveTransaction?: boolean;
 }
 
-export function createTransaction(input: CreateTransactionInput): string {
+function insertTransactionCore(input: CreateTransactionInput): string {
   const db = getDb();
   const id = makeId('tx');
   const now = Date.now();
   const amount = Math.max(0, Math.round(input.amountPaisa));
 
-  db.withTransactionSync(() => {
-    db.runSync(
-      `INSERT INTO transactions (
-        id, account_id, category_id, type, amount_paisa, occurred_at, merchant,
-        source, fingerprint_hash, linked_transfer_id, transfer_to_account_id,
-        confidence_score, needs_review, note, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?);`,
-      [
-        id,
-        input.accountId,
-        input.type === 'TRANSFER' ? null : (input.categoryId ?? null),
-        input.type,
-        amount,
-        input.occurredAt,
-        input.merchant.trim(),
-        input.source ?? 'MANUAL',
-        input.fingerprintHash ?? null,
-        input.type === 'TRANSFER' ? (input.transferToAccountId ?? null) : null,
-        input.confidenceScore ?? 1.0,
-        input.needsReview ? 1 : 0,
-        input.note?.trim() || null,
-        now,
-      ]
-    );
+  db.runSync(
+    `INSERT INTO transactions (
+      id, account_id, category_id, type, amount_paisa, occurred_at, merchant,
+      source, fingerprint_hash, linked_transfer_id, transfer_to_account_id,
+      confidence_score, needs_review, note, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?);`,
+    [
+      id,
+      input.accountId,
+      input.type === 'TRANSFER' ? null : (input.categoryId ?? null),
+      input.type,
+      amount,
+      input.occurredAt,
+      input.merchant.trim(),
+      input.source ?? 'MANUAL',
+      input.fingerprintHash ?? null,
+      input.type === 'TRANSFER' ? (input.transferToAccountId ?? null) : null,
+      input.confidenceScore ?? 1.0,
+      input.needsReview ? 1 : 0,
+      input.note?.trim() || null,
+      now,
+    ]
+  );
 
-    if (!input.skipBalanceDelta) {
-      if (input.type === 'EXPENSE') {
-        db.runSync(
-          'UPDATE accounts SET balance_paisa = balance_paisa - ?, balance_updated_at = ? WHERE id = ?;',
-          [amount, now, input.accountId]
-        );
-      } else if (input.type === 'INCOME') {
+  if (!input.skipBalanceDelta) {
+    if (input.type === 'EXPENSE') {
+      db.runSync(
+        'UPDATE accounts SET balance_paisa = balance_paisa - ?, balance_updated_at = ? WHERE id = ?;',
+        [amount, now, input.accountId]
+      );
+    } else if (input.type === 'INCOME') {
+      db.runSync(
+        'UPDATE accounts SET balance_paisa = balance_paisa + ?, balance_updated_at = ? WHERE id = ?;',
+        [amount, now, input.accountId]
+      );
+    } else if (input.type === 'TRANSFER') {
+      db.runSync(
+        'UPDATE accounts SET balance_paisa = balance_paisa - ?, balance_updated_at = ? WHERE id = ?;',
+        [amount, now, input.accountId]
+      );
+      if (input.transferToAccountId) {
         db.runSync(
           'UPDATE accounts SET balance_paisa = balance_paisa + ?, balance_updated_at = ? WHERE id = ?;',
-          [amount, now, input.accountId]
+          [amount, now, input.transferToAccountId]
         );
-      } else if (input.type === 'TRANSFER') {
-        db.runSync(
-          'UPDATE accounts SET balance_paisa = balance_paisa - ?, balance_updated_at = ? WHERE id = ?;',
-          [amount, now, input.accountId]
-        );
-        if (input.transferToAccountId) {
-          db.runSync(
-            'UPDATE accounts SET balance_paisa = balance_paisa + ?, balance_updated_at = ? WHERE id = ?;',
-            [amount, now, input.transferToAccountId]
-          );
-        }
       }
     }
-  });
+  }
 
+  return id;
+}
+
+export function createTransaction(input: CreateTransactionInput): string {
+  if (input.inActiveTransaction) {
+    return insertTransactionCore(input);
+  }
+  const db = getDb();
+  let id = '';
+  db.withTransactionSync(() => {
+    id = insertTransactionCore(input);
+  });
   return id;
 }
 
@@ -1138,4 +1157,264 @@ export function createMerchantRule(
 export function deleteMerchantRule(ruleId: string): void {
   const db = getDb();
   db.runSync('DELETE FROM merchant_rules WHERE id = ?;', [ruleId]);
+}
+
+// ── Phase 4: Export, Encrypted Backup/Restore & Batch Performance Helpers ────
+
+export function getAllTransactionsWithMeta(): TransactionWithMeta[] {
+  const db = getDb();
+  const rows = db.getAllSync<RawTransactionRow>(
+    `${TX_SELECT_JOIN} ORDER BY t.occurred_at DESC, t.created_at DESC;`
+  );
+  return rows.map(mapTransaction);
+}
+
+export function getAllTransactionsCount(): number {
+  const db = getDb();
+  const row = db.getFirstSync<{ count: number }>(
+    'SELECT COUNT(*) as count FROM transactions;'
+  );
+  return row?.count ?? 0;
+}
+
+export function exportVaultSnapshot(): VaultBackupPayload {
+  const db = getDb();
+
+  const accounts = getAccounts(true);
+  const categories = getCategories();
+
+  interface RawTxOnly {
+    id: string;
+    account_id: string;
+    category_id: string | null;
+    type: TransactionType;
+    amount_paisa: number;
+    occurred_at: number;
+    merchant: string;
+    source: TransactionSource;
+    fingerprint_hash: string | null;
+    linked_transfer_id: string | null;
+    transfer_to_account_id: string | null;
+    confidence_score: number;
+    needs_review: number;
+    note: string | null;
+    created_at: number;
+  }
+
+  const txRows = db.getAllSync<RawTxOnly>(
+    'SELECT * FROM transactions ORDER BY occurred_at ASC, created_at ASC;'
+  );
+  const transactions: TransactionRecord[] = txRows.map((row) => ({
+    id: row.id,
+    accountId: row.account_id,
+    categoryId: row.category_id,
+    type: row.type,
+    amountPaisa: row.amount_paisa,
+    occurredAt: row.occurred_at,
+    merchant: row.merchant,
+    source: row.source,
+    fingerprintHash: row.fingerprint_hash,
+    linkedTransferId: row.linked_transfer_id,
+    transferToAccountId: row.transfer_to_account_id,
+    confidenceScore: row.confidence_score,
+    needsReview: row.needs_review === 1,
+    note: row.note,
+    createdAt: row.created_at,
+  }));
+
+  interface RawBudgetOnly {
+    id: string;
+    category_id: string;
+    amount_paisa: number;
+    calendar_mode: CalendarMode;
+    alert_threshold_pct: number;
+    created_at: number;
+  }
+  const budgetRows = db.getAllSync<RawBudgetOnly>('SELECT * FROM budgets;');
+  const budgets: BudgetRecord[] = budgetRows.map((row) => ({
+    id: row.id,
+    categoryId: row.category_id,
+    amountPaisa: row.amount_paisa,
+    calendarMode: row.calendar_mode,
+    alertThresholdPct: row.alert_threshold_pct,
+    createdAt: row.created_at,
+  }));
+
+  interface RawRuleOnly {
+    id: string;
+    match_pattern: string;
+    target_category_id: string;
+    target_type: TransactionType;
+    created_at: number;
+  }
+  const ruleRows = db.getAllSync<RawRuleOnly>('SELECT * FROM merchant_rules;');
+  const merchantRules: BackupMerchantRuleRecord[] = ruleRows.map((row) => ({
+    id: row.id,
+    matchPattern: row.match_pattern,
+    targetCategoryId: row.target_category_id,
+    targetType: row.target_type,
+    createdAt: row.created_at,
+  }));
+
+  const preferences: Record<string, string> = {};
+  for (const key of EXPORTABLE_PREFERENCE_KEYS) {
+    const val = getPreference(key);
+    if (val !== null) {
+      preferences[key] = val;
+    }
+  }
+
+  return {
+    app: 'PaisaPal',
+    schemaVersion: 1,
+    exportedAt: Date.now(),
+    accounts,
+    categories,
+    transactions,
+    budgets,
+    merchantRules,
+    preferences,
+  };
+}
+
+export function restoreVaultSnapshot(payload: VaultBackupPayload): void {
+  const db = getDb();
+
+  db.withTransactionSync(() => {
+    db.execSync('DELETE FROM transactions;');
+    db.execSync('DELETE FROM budgets;');
+    db.execSync('DELETE FROM merchant_rules;');
+    db.execSync('DELETE FROM accounts;');
+    db.execSync('DELETE FROM categories;');
+
+    for (const cat of payload.categories) {
+      db.runSync(
+        `INSERT OR REPLACE INTO categories (id, name, type, icon, color, is_default, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?);`,
+        [
+          cat.id,
+          cat.name,
+          cat.type,
+          cat.icon || 'tag',
+          cat.color || '#0F766E',
+          cat.isDefault ? 1 : 0,
+          cat.sortOrder ?? 0,
+        ]
+      );
+    }
+
+    for (const acc of payload.accounts) {
+      db.runSync(
+        `INSERT OR REPLACE INTO accounts (
+          id, name, type, provider_code, masked_number, balance_paisa,
+          balance_updated_at, color, is_archived, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        [
+          acc.id,
+          acc.name,
+          acc.type,
+          acc.providerCode || 'CUSTOM',
+          acc.maskedNumber ?? null,
+          Math.round(acc.balancePaisa),
+          acc.balanceUpdatedAt ?? Date.now(),
+          acc.color || '#0F766E',
+          acc.isArchived ? 1 : 0,
+          acc.createdAt ?? Date.now(),
+        ]
+      );
+    }
+
+    for (const tx of payload.transactions) {
+      db.runSync(
+        `INSERT OR REPLACE INTO transactions (
+          id, account_id, category_id, type, amount_paisa, occurred_at, merchant,
+          source, fingerprint_hash, linked_transfer_id, transfer_to_account_id,
+          confidence_score, needs_review, note, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        [
+          tx.id,
+          tx.accountId,
+          tx.type === 'TRANSFER' ? null : (tx.categoryId ?? null),
+          tx.type,
+          Math.max(0, Math.round(tx.amountPaisa)),
+          tx.occurredAt,
+          tx.merchant,
+          tx.source ?? 'MANUAL',
+          tx.fingerprintHash ?? null,
+          tx.linkedTransferId ?? null,
+          tx.type === 'TRANSFER' ? (tx.transferToAccountId ?? null) : null,
+          tx.confidenceScore ?? 1.0,
+          tx.needsReview ? 1 : 0,
+          tx.note ?? null,
+          tx.createdAt ?? tx.occurredAt,
+        ]
+      );
+    }
+
+    for (const b of payload.budgets) {
+      db.runSync(
+        `INSERT OR REPLACE INTO budgets (
+          id, category_id, amount_paisa, calendar_mode, alert_threshold_pct, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?);`,
+        [
+          b.id,
+          b.categoryId,
+          Math.max(1, Math.round(b.amountPaisa)),
+          b.calendarMode === 'AD' ? 'AD' : 'BS',
+          b.alertThresholdPct ?? 80,
+          b.createdAt ?? Date.now(),
+        ]
+      );
+    }
+
+    for (const rule of payload.merchantRules) {
+      db.runSync(
+        `INSERT OR REPLACE INTO merchant_rules (
+          id, match_pattern, target_category_id, target_type, created_at
+        ) VALUES (?, ?, ?, ?, ?);`,
+        [
+          rule.id,
+          rule.matchPattern,
+          rule.targetCategoryId,
+          rule.targetType ?? 'EXPENSE',
+          rule.createdAt ?? Date.now(),
+        ]
+      );
+    }
+
+    for (const key of EXPORTABLE_PREFERENCE_KEYS) {
+      const val = payload.preferences[key];
+      if (typeof val === 'string') {
+        setPreference(key, val);
+      }
+    }
+  });
+
+  // Ensure default categories & fallback Cash Wallet exist if backup was empty
+  seedDefaultData(db);
+}
+
+/**
+ * Loads all existing fingerprint hashes in a single query for O(1) duplicate
+ * checks during high-volume SMS batch ingestion (1,000+ alerts).
+ */
+export function getAllFingerprintHashes(): Set<string> {
+  const db = getDb();
+  const rows = db.getAllSync<{ fingerprint_hash: string }>(
+    'SELECT fingerprint_hash FROM transactions WHERE fingerprint_hash IS NOT NULL;'
+  );
+  const set = new Set<string>();
+  for (const row of rows) {
+    set.add(row.fingerprint_hash);
+  }
+  return set;
+}
+
+export function runInDbTransaction<T>(fn: () => T): T {
+  const db = getDb();
+  let result!: T;
+  db.withTransactionSync(() => {
+    result = fn();
+  });
+  return result;
 }

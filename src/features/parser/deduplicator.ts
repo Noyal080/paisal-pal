@@ -113,6 +113,9 @@ export function isSelfTransferPair(
 /**
  * Deduplicates a batch of candidates (preferring richer metadata such as SMS with balance/refId)
  * and pairs matching Bank <-> E-Wallet load transactions into single neutral TRANSFER entries.
+ *
+ * Indexed by (providerCode, type, amountPaisa) and amountPaisa for O(N) average-case performance
+ * on large Android SMS inboxes (1,000–5,000+ alerts).
  */
 export function deduplicateAndPairBatch(
   rawCandidates: readonly ParsedTransactionCandidate[]
@@ -121,16 +124,34 @@ export function deduplicateAndPairBatch(
   duplicatesRemoved: number;
   transfersPaired: number;
 } {
-  // 1. Deduplicate cross-source duplicates (SMS + Push Notification)
+  // 1. O(N) average-case cross-source deduplication (SMS + Push Notification)
   const deduped: ParsedTransactionCandidate[] = [];
+  const dupBuckets = new Map<string, number[]>();
   let duplicatesRemoved = 0;
 
   for (const cand of rawCandidates) {
-    const existingIdx = deduped.findIndex((item) =>
-      areLikelyDuplicates(item, cand)
-    );
+    const bucketKey = `${cand.providerCode}|${cand.type}|${cand.amountPaisa}`;
+    const bucket = dupBuckets.get(bucketKey);
+
+    let existingIdx = -1;
+    if (bucket) {
+      for (let k = 0; k < bucket.length; k++) {
+        const idx = bucket[k];
+        if (areLikelyDuplicates(deduped[idx], cand)) {
+          existingIdx = idx;
+          break;
+        }
+      }
+    }
+
     if (existingIdx === -1) {
+      const nextIdx = deduped.length;
       deduped.push({ ...cand });
+      if (bucket) {
+        bucket.push(nextIdx);
+      } else {
+        dupBuckets.set(bucketKey, [nextIdx]);
+      }
     } else {
       duplicatesRemoved += 1;
       // Merge richer metadata into the kept entry (e.g., keep available balance & refId if missing)
@@ -154,7 +175,19 @@ export function deduplicateAndPairBatch(
     }
   }
 
-  // 2. Pair opposite-direction Bank <-> E-Wallet self-transfers within 15 minutes
+  // 2. O(N) average-case self-transfer pairing indexed by exact integer amountPaisa
+  const byAmount = new Map<number, number[]>();
+  for (let i = 0; i < deduped.length; i++) {
+    const item = deduped[i];
+    if (item.type !== 'EXPENSE' && item.type !== 'INCOME') continue;
+    const list = byAmount.get(item.amountPaisa);
+    if (list) {
+      list.push(i);
+    } else {
+      byAmount.set(item.amountPaisa, [i]);
+    }
+  }
+
   const consumed = new Set<number>();
   const paired: ParsedTransactionCandidate[] = [];
   let transfersPaired = 0;
@@ -164,17 +197,22 @@ export function deduplicateAndPairBatch(
     const current = deduped[i];
 
     let matchIdx = -1;
-    for (let j = i + 1; j < deduped.length; j++) {
-      if (consumed.has(j)) continue;
-      const other = deduped[j];
+    if (current.type === 'EXPENSE' || current.type === 'INCOME') {
+      const sameAmount = byAmount.get(current.amountPaisa);
+      if (sameAmount && sameAmount.length > 1) {
+        for (let k = 0; k < sameAmount.length; k++) {
+          const j = sameAmount[k];
+          if (j <= i || consumed.has(j)) continue;
+          const other = deduped[j];
 
-      if (isSelfTransferPair(current, other)) {
-        matchIdx = j;
-        break;
-      }
-      if (isSelfTransferPair(other, current)) {
-        matchIdx = j;
-        break;
+          if (
+            isSelfTransferPair(current, other) ||
+            isSelfTransferPair(other, current)
+          ) {
+            matchIdx = j;
+            break;
+          }
+        }
       }
     }
 

@@ -2,25 +2,38 @@ import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { AndroidNotificationListener } from '@modules/android-notification-listener';
 import { AndroidSmsReader } from '@modules/android-sms-reader';
+import { getMerchantRules } from '@/db/repository';
 import { usePaisaPalStore } from '@/store/usePaisaPalStore';
-import { ingestRawMessages, type IngestReport } from './ingestService';
+import { deduplicateAndPairBatch } from './deduplicator';
+import {
+  ingestRawMessages,
+  persistParsedBatch,
+  type IngestReport,
+} from './ingestService';
+import { parseFinancialMessage } from './pipeline';
 import { DEFAULT_ALLOWED_NOTIFICATION_PACKAGES } from './providers/registry';
-import type { RawFinancialMessage } from './types';
+import type { ParsedTransactionCandidate, RawFinancialMessage } from './types';
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
 
 /**
- * Paginated historical Android SMS inbox scan with progress callback.
+ * Paginated, chunk-yielding historical Android SMS inbox scan designed for
+ * large inboxes (1,000–5,000+ alerts) without freezing React Native animations.
  */
 export async function scanHistoricalSmsAsync(
   daysBack: number | null,
-  onProgress?: (scannedSoFar: number) => void
+  onProgress?: (scannedSoFar: number, stage?: string) => void
 ): Promise<IngestReport> {
+  const startedAt = Date.now();
   const sinceMs =
     daysBack !== null ? Date.now() - daysBack * 24 * 60 * 60 * 1000 : 0;
 
   const allRaw: RawFinancialMessage[] = [];
   const pageSize = 250;
   let offset = 0;
-  const maxTotal = 3000;
+  const maxTotal = 5000;
 
   while (offset < maxTotal) {
     const batch = await AndroidSmsReader.readInboxMessagesAsync(
@@ -41,12 +54,68 @@ export async function scanHistoricalSmsAsync(
     }
 
     offset += batch.length;
-    onProgress?.(allRaw.length);
+    onProgress?.(allRaw.length, 'Reading SMS inbox...');
+    await yieldToEventLoop();
 
     if (batch.length < pageSize) break;
   }
 
-  return ingestRawMessages(allRaw);
+  if (allRaw.length === 0) {
+    return {
+      scanned: 0,
+      imported: 0,
+      duplicatesSkipped: 0,
+      otpIgnored: 0,
+      nonTxIgnored: 0,
+      transfersPaired: 0,
+      needsReviewCount: 0,
+      accountsDetected: [],
+      durationMs: Math.max(0, Date.now() - startedAt),
+    };
+  }
+
+  // Parse in cooperative chunks of 300 messages so large inboxes stay 60fps responsive
+  const customRules = getMerchantRules();
+  const parsed: ParsedTransactionCandidate[] = [];
+  let otpIgnored = 0;
+  let nonTxIgnored = 0;
+  const chunkSize = 300;
+
+  for (let i = 0; i < allRaw.length; i += chunkSize) {
+    const end = Math.min(allRaw.length, i + chunkSize);
+    for (let j = i; j < end; j++) {
+      const outcome = parseFinancialMessage(allRaw[j], customRules);
+      if (outcome.status === 'PARSED') {
+        parsed.push(outcome.candidate);
+      } else if (outcome.reason === 'OTP_OR_SENSITIVE') {
+        otpIgnored += 1;
+      } else {
+        nonTxIgnored += 1;
+      }
+    }
+    onProgress?.(end, 'Parsing & filtering alerts...');
+    if (end < allRaw.length) {
+      await yieldToEventLoop();
+    }
+  }
+
+  onProgress?.(allRaw.length, 'Deduplicating & saving vault...');
+  await yieldToEventLoop();
+
+  const { candidates, duplicatesRemoved, transfersPaired } =
+    deduplicateAndPairBatch(parsed);
+
+  return persistParsedBatch(
+    allRaw.length,
+    {
+      candidates,
+      otpIgnored,
+      nonTxIgnored,
+      duplicatesInBatch: duplicatesRemoved,
+      transfersPaired,
+    },
+    startedAt
+  );
 }
 
 /**
@@ -66,6 +135,7 @@ export function drainBufferedNotifications(): IngestReport {
       transfersPaired: 0,
       needsReviewCount: 0,
       accountsDetected: [],
+      durationMs: 0,
     };
   }
 
@@ -80,6 +150,7 @@ export function drainBufferedNotifications(): IngestReport {
       transfersPaired: 0,
       needsReviewCount: 0,
       accountsDetected: [],
+      durationMs: 0,
     };
   }
 

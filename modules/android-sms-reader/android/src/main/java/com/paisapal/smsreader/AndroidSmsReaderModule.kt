@@ -8,7 +8,6 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Telephony
-import androidx.core.content.ContextCompat
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
@@ -25,12 +24,10 @@ class AndroidSmsReaderModule : Module() {
 
     Function("hasSmsPermissions") {
       val ctx = reactContext ?: return@Function false
-      val canRead = ContextCompat.checkSelfPermission(
-        ctx,
+      val canRead = ctx.checkSelfPermission(
         Manifest.permission.READ_SMS
       ) == PackageManager.PERMISSION_GRANTED
-      val canReceive = ContextCompat.checkSelfPermission(
-        ctx,
+      val canReceive = ctx.checkSelfPermission(
         Manifest.permission.RECEIVE_SMS
       ) == PackageManager.PERMISSION_GRANTED
       canRead && canReceive
@@ -38,8 +35,7 @@ class AndroidSmsReaderModule : Module() {
 
     AsyncFunction("readInboxMessagesAsync") { sinceTimestampMs: Double, limit: Int, offset: Int ->
       val ctx = reactContext ?: return@AsyncFunction emptyList<Map<String, Any>>()
-      val hasRead = ContextCompat.checkSelfPermission(
-        ctx,
+      val hasRead = ctx.checkSelfPermission(
         Manifest.permission.READ_SMS
       ) == PackageManager.PERMISSION_GRANTED
 
@@ -108,8 +104,7 @@ class AndroidSmsReaderModule : Module() {
       val ctx = reactContext ?: return@Function false
       if (smsReceiver != null) return@Function true
 
-      val hasReceive = ContextCompat.checkSelfPermission(
-        ctx,
+      val hasReceive = ctx.checkSelfPermission(
         Manifest.permission.RECEIVE_SMS
       ) == PackageManager.PERMISSION_GRANTED
       if (!hasReceive) return@Function false

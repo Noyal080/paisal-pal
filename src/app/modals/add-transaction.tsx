@@ -64,13 +64,14 @@ export default function AddTransactionModal() {
       : (expenseCategories[0]?.id ?? '')
   );
   const [daysAgo, setDaysAgo] = useState(0);
+  const [openedAtMs] = useState(() => Date.now());
 
   const activeCategories =
     txType === 'INCOME' ? incomeCategories : expenseCategories;
 
   const occurredAt = useMemo(
-    () => Date.now() - daysAgo * 24 * 60 * 60 * 1000,
-    [daysAgo]
+    () => openedAtMs - daysAgo * 24 * 60 * 60 * 1000,
+    [openedAtMs, daysAgo]
   );
   const dualDate = useMemo(
     () => getDualDateSummary(occurredAt, nepaliDigits),

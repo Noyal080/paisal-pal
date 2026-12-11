@@ -2,7 +2,7 @@ import * as SQLite from 'expo-sqlite';
 import { DEFAULT_CATEGORIES } from './presets';
 
 const DB_NAME = 'paisapal.db';
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 let dbInstance: SQLite.SQLiteDatabase | null = null;
 
@@ -24,7 +24,7 @@ export function initializeDatabase(): SQLite.SQLiteDatabase {
   );
   const currentVersion = versionRow?.user_version ?? 0;
 
-  if (currentVersion < SCHEMA_VERSION) {
+  if (currentVersion < 1) {
     db.withTransactionSync(() => {
       db.execSync(`
         CREATE TABLE IF NOT EXISTS accounts (
@@ -101,6 +101,20 @@ export function initializeDatabase(): SQLite.SQLiteDatabase {
         CREATE INDEX IF NOT EXISTS idx_tx_category_id ON transactions(category_id);
       `);
 
+      db.execSync('PRAGMA user_version = 1;');
+    });
+  }
+
+  if (currentVersion < SCHEMA_VERSION) {
+    db.withTransactionSync(() => {
+      db.execSync(`
+        CREATE INDEX IF NOT EXISTS idx_tx_transfer_match
+          ON transactions(type, amount_paisa, occurred_at);
+        CREATE INDEX IF NOT EXISTS idx_tx_needs_review
+          ON transactions(needs_review) WHERE needs_review = 1;
+        CREATE INDEX IF NOT EXISTS idx_acc_provider_mask
+          ON accounts(provider_code, masked_number);
+      `);
       db.execSync(`PRAGMA user_version = ${SCHEMA_VERSION};`);
     });
   }

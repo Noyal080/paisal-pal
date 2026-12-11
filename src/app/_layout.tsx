@@ -3,6 +3,7 @@ import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { AppLockGate } from '@/components/AppLockGate';
 import { useAutoIngest } from '@/features/parser/useAutoIngest';
 import { usePaisaPalTheme } from '@/hooks/usePaisaPalTheme';
 import { usePaisaPalStore } from '@/store/usePaisaPalStore';
@@ -87,7 +88,30 @@ export default function RootLayout() {
             headerShadowVisible: false,
           }}
         />
+        <Stack.Screen
+          name="modals/security-lock"
+          options={{
+            presentation: 'modal',
+            headerShown: true,
+            title: 'Vault Lock & Biometrics',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+            headerShadowVisible: false,
+          }}
+        />
+        <Stack.Screen
+          name="modals/backup-export"
+          options={{
+            presentation: 'modal',
+            headerShown: true,
+            title: 'CSV Export & Encrypted Backup',
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+            headerShadowVisible: false,
+          }}
+        />
       </Stack>
+      <AppLockGate />
     </SafeAreaProvider>
   );
 }

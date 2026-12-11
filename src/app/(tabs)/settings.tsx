@@ -15,6 +15,8 @@ import {
   Calendar,
   ChevronRight,
   Database,
+  FileArchive,
+  Fingerprint,
   ListChecks,
   MessageSquareText,
   Moon,
@@ -43,6 +45,8 @@ export default function SettingsScreen() {
   const setAtmToCashTransfer = usePaisaPalStore((s) => s.setAtmToCashTransfer);
   const themeMode = usePaisaPalStore((s) => s.themeMode);
   const setThemeMode = usePaisaPalStore((s) => s.setThemeMode);
+  const appLockEnabled = usePaisaPalStore((s) => s.appLockEnabled);
+  const biometricEnabled = usePaisaPalStore((s) => s.biometricEnabled);
   const revision = usePaisaPalStore((s) => s.revision);
   const bumpRevision = usePaisaPalStore((s) => s.bumpRevision);
 
@@ -332,6 +336,79 @@ export default function SettingsScreen() {
               thumbColor="#FFFFFF"
             />
           </View>
+        </View>
+
+        {/* Security & Offline Backup */}
+        <Text style={[styles.groupTitle, { color: colors.textMuted }]}>
+          SECURITY &amp; OFFLINE BACKUP
+        </Text>
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: colors.surface, borderColor: colors.borderSubtle },
+          ]}
+        >
+          <Pressable
+            onPress={() => router.push('/modals/security-lock')}
+            style={styles.phaseRow}
+          >
+            <View
+              style={[
+                styles.iconPill,
+                {
+                  backgroundColor: appLockEnabled
+                    ? colors.gainSoft
+                    : colors.primarySoft,
+                },
+              ]}
+            >
+              <Fingerprint
+                size={18}
+                color={appLockEnabled ? colors.gain : colors.primary}
+              />
+            </View>
+            <View style={styles.phaseText}>
+              <Text style={[styles.rowTitle, { color: colors.text }]}>
+                App Lock (PIN &amp; Biometrics)
+              </Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+                {appLockEnabled
+                  ? biometricEnabled
+                    ? 'Active • Protected with PIN + Biometrics'
+                    : 'Active • Protected with 4–6 digit PIN'
+                  : 'Off • Lock your offline vault with PIN & Fingerprint / Face ID'}
+              </Text>
+            </View>
+            <ChevronRight size={18} color={colors.textMuted} />
+          </Pressable>
+
+          <View
+            style={[styles.divider, { backgroundColor: colors.borderSubtle }]}
+          />
+
+          <Pressable
+            onPress={() => router.push('/modals/backup-export')}
+            style={styles.phaseRow}
+          >
+            <View
+              style={[
+                styles.iconPill,
+                { backgroundColor: colors.accentGoldSoft },
+              ]}
+            >
+              <FileArchive size={18} color={colors.accentGold} />
+            </View>
+            <View style={styles.phaseText}>
+              <Text style={[styles.rowTitle, { color: colors.text }]}>
+                CSV Export &amp; Encrypted Backup
+              </Text>
+              <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+                Export AD + BS spreadsheets or create/restore encrypted vault
+                backups offline
+              </Text>
+            </View>
+            <ChevronRight size={18} color={colors.textMuted} />
+          </Pressable>
         </View>
 
         {/* Local Vault Tools */}
