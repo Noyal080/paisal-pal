@@ -8,6 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   CheckCircle2,
   Sparkles,
@@ -31,6 +32,7 @@ import { RADIUS, SPACING } from '@/theme/theme';
 
 export default function ReviewQueueModal() {
   const { colors } = usePaisaPalTheme();
+  const insets = useSafeAreaInsets();
   const calendarMode = usePaisaPalStore((s) => s.calendarMode);
   const nepaliDigits = usePaisaPalStore((s) => s.nepaliDigits);
   const revision = usePaisaPalStore((s) => s.revision);
@@ -93,7 +95,11 @@ export default function ReviewQueueModal() {
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: colors.background }]}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[
+        styles.content,
+        { paddingBottom: insets.bottom + 36 },
+      ]}
+      showsVerticalScrollIndicator={false}
     >
       <Text style={[styles.sectionTitle, { color: colors.text }]}>
         Pending Review ({reviewItems.length})

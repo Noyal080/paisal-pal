@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,6 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   CheckCircle2,
   Clock,
@@ -43,6 +46,7 @@ type Mode = 'IDLE' | 'SETUP' | 'CHANGE' | 'DISABLE';
 
 export default function SecurityLockModal() {
   const { colors } = usePaisaPalTheme();
+  const insets = useSafeAreaInsets();
   const appLockEnabled = usePaisaPalStore((s) => s.appLockEnabled);
   const biometricEnabled = usePaisaPalStore((s) => s.biometricEnabled);
   const lockTimeoutSec = usePaisaPalStore((s) => s.lockTimeoutSec);
@@ -154,11 +158,22 @@ export default function SecurityLockModal() {
   };
 
   return (
-    <ScrollView
+    <KeyboardAvoidingView
       style={[styles.container, { backgroundColor: colors.background }]}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
+      behavior="padding"
+      keyboardVerticalOffset={
+        Platform.OS === 'ios' ? insets.top + 44 : insets.top + 56
+      }
     >
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: insets.bottom + 36 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
       {/* Status Banner */}
       <View style={[styles.banner, { backgroundColor: colors.heroBg }]}>
         <View style={styles.bannerIcon}>
@@ -526,7 +541,8 @@ export default function SecurityLockModal() {
           • 5 consecutive wrong attempts trigger a 30-second lockout cooldown.
         </Text>
       </View>
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 

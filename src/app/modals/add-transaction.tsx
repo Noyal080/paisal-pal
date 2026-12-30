@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CategoryIcon } from '@/components/CategoryIcon';
 import {
   createTransaction,
@@ -37,6 +38,7 @@ const DAY_OFFSETS = [
 export default function AddTransactionModal() {
   const params = useLocalSearchParams<{ initialType?: string }>();
   const { colors } = usePaisaPalTheme();
+  const insets = useSafeAreaInsets();
   const calendarMode = usePaisaPalStore((s) => s.calendarMode);
   const nepaliDigits = usePaisaPalStore((s) => s.nepaliDigits);
   const bumpRevision = usePaisaPalStore((s) => s.bumpRevision);
@@ -135,11 +137,18 @@ export default function AddTransactionModal() {
   return (
     <KeyboardAvoidingView
       style={[styles.container, { backgroundColor: colors.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
+      keyboardVerticalOffset={
+        Platform.OS === 'ios' ? insets.top + 44 : insets.top + 56
+      }
     >
       <ScrollView
-        contentContainerStyle={styles.scroll}
+        contentContainerStyle={[
+          styles.scroll,
+          { paddingBottom: insets.bottom + 36 },
+        ]}
         keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
       >
         {/* Type Switcher */}
         <View

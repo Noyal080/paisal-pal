@@ -1,9 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,7 +9,8 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { Trash2, X } from 'lucide-react-native';
+import { Trash2 } from 'lucide-react-native';
+import { BottomSheetModal } from '@/components/BottomSheetModal';
 import {
   createMerchantRule,
   deleteTransaction,
@@ -27,7 +25,7 @@ import {
 } from '@/features/finance/currency';
 import { usePaisaPalTheme } from '@/hooks/usePaisaPalTheme';
 import { usePaisaPalStore } from '@/store/usePaisaPalStore';
-import { RADIUS, SPACING } from '@/theme/theme';
+import { RADIUS } from '@/theme/theme';
 
 interface TransactionEditModalProps {
   transaction: TransactionWithMeta | null;
@@ -47,30 +45,26 @@ export function TransactionEditModal({
   }
 
   return (
-    <Modal
+    <TransactionEditSheet
+      key={`${transaction.id}-${transaction.merchant}-${transaction.amountPaisa}-${transaction.categoryId ?? ''}-${transaction.note ?? ''}`}
+      transaction={transaction}
       visible={visible}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
-    >
-      <TransactionEditSheet
-        key={`${transaction.id}-${transaction.merchant}-${transaction.amountPaisa}-${transaction.categoryId ?? ''}-${transaction.note ?? ''}`}
-        transaction={transaction}
-        onClose={onClose}
-        onSaved={onSaved}
-      />
-    </Modal>
+      onClose={onClose}
+      onSaved={onSaved}
+    />
   );
 }
 
 interface TransactionEditSheetProps {
   transaction: TransactionWithMeta;
+  visible: boolean;
   onClose: () => void;
   onSaved: () => void;
 }
 
 function TransactionEditSheet({
   transaction,
+  visible,
   onClose,
   onSaved,
 }: TransactionEditSheetProps) {
@@ -148,263 +142,205 @@ function TransactionEditSheet({
   };
 
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={styles.overlay}
-    >
-        <View
-          style={[
-            styles.sheet,
-            { backgroundColor: colors.surface, borderColor: colors.border },
-          ]}
-        >
-          <View style={styles.sheetHeader}>
-            <View>
-              <Text style={[styles.sheetTitle, { color: colors.text }]}>
-                Edit Entry
-              </Text>
-              <Text style={[styles.sheetMeta, { color: colors.textMuted }]}>
-                {transaction.type} • {accountSummary} • {transaction.source}
-              </Text>
-            </View>
-            <Pressable onPress={onClose} hitSlop={10}>
-              <X size={20} color={colors.textMuted} />
-            </Pressable>
-          </View>
-
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.sheetBody}
+    <BottomSheetModal
+      visible={visible}
+      onClose={onClose}
+      title="Edit Entry"
+      subtitle={`${transaction.type} • ${accountSummary} • ${transaction.source}`}
+      footer={
+        <View style={styles.footerRow}>
+          <Pressable
+            onPress={handleDelete}
+            style={[
+              styles.deleteBtn,
+              {
+                backgroundColor: colors.expenseSoft,
+                borderColor: colors.expense,
+              },
+            ]}
+            accessibilityLabel="Delete transaction"
           >
-            {/* Dual Date Badge */}
-            <View
-              style={[
-                styles.dateBanner,
-                {
-                  backgroundColor: colors.surfaceMuted,
-                  borderColor: colors.borderSubtle,
-                },
-              ]}
-            >
-              <Text style={[styles.dateText, { color: colors.textSecondary }]}>
-                BS: {dualDate.bs}
-              </Text>
-              <Text style={[styles.dateSep, { color: colors.textMuted }]}>
-                •
-              </Text>
-              <Text style={[styles.dateText, { color: colors.textSecondary }]}>
-                AD: {dualDate.ad}
-              </Text>
-            </View>
-
-            {/* Merchant */}
-            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
-              Merchant / Description
+            <Trash2 size={17} color={colors.expense} />
+          </Pressable>
+          <Pressable
+            onPress={onClose}
+            style={[
+              styles.cancelBtn,
+              { backgroundColor: colors.surfaceMuted },
+            ]}
+          >
+            <Text style={[styles.cancelBtnText, { color: colors.text }]}>
+              Cancel
             </Text>
-            <TextInput
-              value={merchant}
-              onChangeText={setMerchant}
-              placeholder="Merchant name"
-              placeholderTextColor={colors.textMuted}
-              style={[
-                styles.input,
-                {
-                  backgroundColor: colors.surfaceMuted,
-                  color: colors.text,
-                  borderColor: colors.border,
-                },
-              ]}
-            />
+          </Pressable>
+          <Pressable
+            onPress={handleSave}
+            style={[styles.saveBtn, { backgroundColor: colors.primary }]}
+          >
+            <Text style={styles.saveBtnText}>Save Changes</Text>
+          </Pressable>
+        </View>
+      }
+    >
+      {/* Dual Date Badge */}
+      <View
+        style={[
+          styles.dateBanner,
+          {
+            backgroundColor: colors.surfaceMuted,
+            borderColor: colors.borderSubtle,
+          },
+        ]}
+      >
+        <Text style={[styles.dateText, { color: colors.textSecondary }]}>
+          BS: {dualDate.bs}
+        </Text>
+        <Text style={[styles.dateSep, { color: colors.textMuted }]}>•</Text>
+        <Text style={[styles.dateText, { color: colors.textSecondary }]}>
+          AD: {dualDate.ad}
+        </Text>
+      </View>
 
-            {/* Amount */}
-            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
-              Amount (NPR)
-            </Text>
-            <TextInput
-              value={amountInput}
-              onChangeText={setAmountInput}
-              placeholder="0"
-              placeholderTextColor={colors.textMuted}
-              keyboardType="decimal-pad"
-              style={[
-                styles.input,
-                {
-                  backgroundColor: colors.surfaceMuted,
-                  color: colors.text,
-                  borderColor: colors.border,
-                },
-              ]}
-            />
+      {/* Merchant */}
+      <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+        Merchant / Description
+      </Text>
+      <TextInput
+        value={merchant}
+        onChangeText={setMerchant}
+        placeholder="Merchant name"
+        placeholderTextColor={colors.textMuted}
+        style={[
+          styles.input,
+          {
+            backgroundColor: colors.surfaceMuted,
+            color: colors.text,
+            borderColor: colors.border,
+          },
+        ]}
+      />
 
-            {/* Category Picker (for EXPENSE / INCOME) */}
-            {!isTransfer && (
-              <>
-                <Text
-                  style={[styles.fieldLabel, { color: colors.textSecondary }]}
-                >
-                  Category
-                </Text>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.catChipRow}
-                >
-                  {categories.map((cat) => {
-                    const active = categoryId === cat.id;
-                    return (
-                      <Pressable
-                        key={cat.id}
-                        onPress={() => setCategoryId(cat.id)}
-                        style={[
-                          styles.catChip,
-                          {
-                            backgroundColor: active
-                              ? colors.primary
-                              : colors.surfaceMuted,
-                            borderColor: active
-                              ? colors.primary
-                              : colors.borderSubtle,
-                          },
-                        ]}
-                      >
-                        <View
-                          style={[
-                            styles.catDot,
-                            {
-                              backgroundColor: active ? '#FFFFFF' : cat.color,
-                            },
-                          ]}
-                        />
-                        <Text
-                          style={[
-                            styles.catChipText,
-                            { color: active ? '#FFFFFF' : colors.text },
-                          ]}
-                        >
-                          {cat.name}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
+      {/* Amount */}
+      <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+        Amount (NPR)
+      </Text>
+      <TextInput
+        value={amountInput}
+        onChangeText={setAmountInput}
+        placeholder="0"
+        placeholderTextColor={colors.textMuted}
+        keyboardType="decimal-pad"
+        style={[
+          styles.input,
+          {
+            backgroundColor: colors.surfaceMuted,
+            color: colors.text,
+            borderColor: colors.border,
+          },
+        ]}
+      />
 
-                <View
+      {/* Category Picker (for EXPENSE / INCOME) */}
+      {!isTransfer && (
+        <>
+          <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+            Category
+          </Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.catChipRow}
+            keyboardShouldPersistTaps="handled"
+          >
+            {categories.map((cat) => {
+              const active = categoryId === cat.id;
+              return (
+                <Pressable
+                  key={cat.id}
+                  onPress={() => setCategoryId(cat.id)}
                   style={[
-                    styles.ruleToggleRow,
+                    styles.catChip,
                     {
-                      backgroundColor: colors.surfaceMuted,
-                      borderColor: colors.borderSubtle,
+                      backgroundColor: active
+                        ? colors.primary
+                        : colors.surfaceMuted,
+                      borderColor: active
+                        ? colors.primary
+                        : colors.borderSubtle,
                     },
                   ]}
                 >
-                  <View style={styles.ruleTextWrap}>
-                    <Text style={[styles.ruleTitle, { color: colors.text }]}>
-                      Always categorize this merchant
-                    </Text>
-                    <Text style={[styles.ruleSub, { color: colors.textMuted }]}>
-                      Save local rule for future SMS &amp; e-wallet alerts
-                    </Text>
-                  </View>
-                  <Switch
-                    value={rememberRule}
-                    onValueChange={setRememberRule}
-                    trackColor={{ false: colors.border, true: colors.primary }}
-                    thumbColor="#FFFFFF"
+                  <View
+                    style={[
+                      styles.catDot,
+                      {
+                        backgroundColor: active ? '#FFFFFF' : cat.color,
+                      },
+                    ]}
                   />
-                </View>
-              </>
-            )}
-
-            {/* Note */}
-            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
-              Note (Optional)
-            </Text>
-            <TextInput
-              value={note}
-              onChangeText={setNote}
-              placeholder="Add a personal note..."
-              placeholderTextColor={colors.textMuted}
-              style={[
-                styles.input,
-                {
-                  backgroundColor: colors.surfaceMuted,
-                  color: colors.text,
-                  borderColor: colors.border,
-                },
-              ]}
-            />
+                  <Text
+                    style={[
+                      styles.catChipText,
+                      { color: active ? '#FFFFFF' : colors.text },
+                    ]}
+                  >
+                    {cat.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </ScrollView>
 
-          {/* Footer Actions */}
-          <View style={styles.footerRow}>
-            <Pressable
-              onPress={handleDelete}
-              style={[
-                styles.deleteBtn,
-                {
-                  backgroundColor: colors.expenseSoft,
-                  borderColor: colors.expense,
-                },
-              ]}
-              accessibilityLabel="Delete transaction"
-            >
-              <Trash2 size={17} color={colors.expense} />
-            </Pressable>
-            <Pressable
-              onPress={onClose}
-              style={[
-                styles.cancelBtn,
-                { backgroundColor: colors.surfaceMuted },
-              ]}
-            >
-              <Text style={[styles.cancelBtnText, { color: colors.text }]}>
-                Cancel
+          <View
+            style={[
+              styles.ruleToggleRow,
+              {
+                backgroundColor: colors.surfaceMuted,
+                borderColor: colors.borderSubtle,
+              },
+            ]}
+          >
+            <View style={styles.ruleTextWrap}>
+              <Text style={[styles.ruleTitle, { color: colors.text }]}>
+                Always categorize this merchant
               </Text>
-            </Pressable>
-            <Pressable
-              onPress={handleSave}
-              style={[styles.saveBtn, { backgroundColor: colors.primary }]}
-            >
-              <Text style={styles.saveBtnText}>Save Changes</Text>
-            </Pressable>
+              <Text style={[styles.ruleSub, { color: colors.textMuted }]}>
+                Save local rule for future SMS &amp; e-wallet alerts
+              </Text>
+            </View>
+            <Switch
+              value={rememberRule}
+              onValueChange={setRememberRule}
+              trackColor={{ false: colors.border, true: colors.primary }}
+              thumbColor="#FFFFFF"
+            />
           </View>
-        </View>
-      </KeyboardAvoidingView>
+        </>
+      )}
+
+      {/* Note */}
+      <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+        Note (Optional)
+      </Text>
+      <TextInput
+        value={note}
+        onChangeText={setNote}
+        placeholder="Add a personal note..."
+        placeholderTextColor={colors.textMuted}
+        style={[
+          styles.input,
+          {
+            backgroundColor: colors.surfaceMuted,
+            color: colors.text,
+            borderColor: colors.border,
+          },
+        ]}
+      />
+    </BottomSheetModal>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'flex-end',
-  },
-  sheet: {
-    borderTopLeftRadius: RADIUS.xl,
-    borderTopRightRadius: RADIUS.xl,
-    borderWidth: 1,
-    padding: SPACING.xl,
-    maxHeight: '86%',
-    gap: 12,
-  },
-  sheetHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  sheetTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  sheetMeta: {
-    fontSize: 12,
-    marginTop: 2,
-  },
-  sheetBody: {
-    gap: 10,
-    paddingBottom: 6,
-  },
   dateBanner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -482,7 +418,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginTop: 4,
   },
   deleteBtn: {
     width: 44,

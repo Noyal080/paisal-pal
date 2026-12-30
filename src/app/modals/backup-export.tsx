@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,6 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   CheckCircle2,
   Download,
@@ -51,6 +54,7 @@ type CsvScope = 'MONTH' | 'ALL';
 
 export default function BackupExportModal() {
   const { colors } = usePaisaPalTheme();
+  const insets = useSafeAreaInsets();
   const calendarMode = usePaisaPalStore((s) => s.calendarMode);
   const nepaliDigits = usePaisaPalStore((s) => s.nepaliDigits);
   const activePeriod = usePaisaPalStore((s) => s.activePeriod);
@@ -280,11 +284,22 @@ export default function BackupExportModal() {
   };
 
   return (
-    <ScrollView
+    <KeyboardAvoidingView
       style={[styles.container, { backgroundColor: colors.background }]}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
+      behavior="padding"
+      keyboardVerticalOffset={
+        Platform.OS === 'ios' ? insets.top + 44 : insets.top + 56
+      }
     >
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: insets.bottom + 36 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
       {/* Privacy Banner */}
       <View style={[styles.banner, { backgroundColor: colors.heroBg }]}>
         <ShieldCheck size={22} color="#34D399" />
@@ -637,7 +652,8 @@ export default function BackupExportModal() {
           </View>
         )}
       </View>
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 

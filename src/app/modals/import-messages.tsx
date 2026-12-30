@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -12,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   BellRing,
   CheckCircle2,
@@ -83,6 +85,7 @@ const SAMPLE_MESSAGES = [
 
 export default function ImportMessagesModal() {
   const { colors } = usePaisaPalTheme();
+  const insets = useSafeAreaInsets();
   const calendarMode = usePaisaPalStore((s) => s.calendarMode);
   const nepaliDigits = usePaisaPalStore((s) => s.nepaliDigits);
   const revision = usePaisaPalStore((s) => s.revision);
@@ -400,11 +403,22 @@ export default function ImportMessagesModal() {
   };
 
   return (
-    <ScrollView
+    <KeyboardAvoidingView
       style={[styles.container, { backgroundColor: colors.background }]}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
+      behavior="padding"
+      keyboardVerticalOffset={
+        Platform.OS === 'ios' ? insets.top + 44 : insets.top + 56
+      }
     >
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: insets.bottom + 36 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
       {/* Offline Privacy Banner */}
       <View style={[styles.privacyBanner, { backgroundColor: colors.heroBg }]}>
         <ShieldCheck size={22} color="#34D399" />
@@ -1124,7 +1138,8 @@ export default function ImportMessagesModal() {
           </Pressable>
         </>
       )}
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 

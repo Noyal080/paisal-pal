@@ -1,9 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -25,8 +22,8 @@ import {
   Smartphone,
   Trash2,
   Wallet,
-  X,
 } from 'lucide-react-native';
+import { BottomSheetModal } from '@/components/BottomSheetModal';
 import {
   CalendarModeToggle,
   MonthPeriodBar,
@@ -648,74 +645,187 @@ export default function BudgetsScreen() {
       </ScrollView>
 
       {/* Set / Edit Budget Modal */}
-      <Modal
+      <BottomSheetModal
         visible={budgetModalOpen}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setBudgetModalOpen(false)}
-      >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalOverlay}
-        >
-          <View
-            style={[
-              styles.modalSheet,
-              { backgroundColor: colors.surface, borderColor: colors.border },
-            ]}
-          >
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: colors.text }]}>
-                Set Monthly Budget ({calendarMode})
-              </Text>
-              <Pressable onPress={() => setBudgetModalOpen(false)} hitSlop={8}>
-                <X size={19} color={colors.textMuted} />
-              </Pressable>
-            </View>
-
-            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
-              Category
-            </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.catPickRow}
+        onClose={() => setBudgetModalOpen(false)}
+        title={`Set Monthly Budget (${calendarMode})`}
+        footer={
+          <View style={styles.modalActions}>
+            <Pressable
+              onPress={() => setBudgetModalOpen(false)}
+              style={[
+                styles.modalBtn,
+                { backgroundColor: colors.surfaceMuted },
+              ]}
             >
-              {expenseCategories.map((cat) => {
-                const active = selectedCatId === cat.id;
-                return (
-                  <Pressable
-                    key={cat.id}
-                    onPress={() => setSelectedCatId(cat.id)}
-                    style={[
-                      styles.catPickChip,
-                      {
-                        backgroundColor: active
-                          ? colors.primary
-                          : colors.surfaceMuted,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.catPickText,
-                        { color: active ? '#FFFFFF' : colors.text },
-                      ]}
-                    >
-                      {cat.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
+              <Text style={[styles.modalBtnText, { color: colors.text }]}>
+                Cancel
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={handleSaveBudget}
+              style={[styles.modalBtn, { backgroundColor: colors.primary }]}
+            >
+              <Text style={[styles.modalBtnText, { color: '#FFFFFF' }]}>
+                Save Budget
+              </Text>
+            </Pressable>
+          </View>
+        }
+      >
+        <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+          Category
+        </Text>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.catPickRow}
+          keyboardShouldPersistTaps="handled"
+        >
+          {expenseCategories.map((cat) => {
+            const active = selectedCatId === cat.id;
+            return (
+              <Pressable
+                key={cat.id}
+                onPress={() => setSelectedCatId(cat.id)}
+                style={[
+                  styles.catPickChip,
+                  {
+                    backgroundColor: active
+                      ? colors.primary
+                      : colors.surfaceMuted,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.catPickText,
+                    { color: active ? '#FFFFFF' : colors.text },
+                  ]}
+                >
+                  {cat.name}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
 
+        <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+          Monthly Limit (NPR)
+        </Text>
+        <TextInput
+          value={budgetAmountInput}
+          onChangeText={setBudgetAmountInput}
+          placeholder="e.g. 10,000"
+          placeholderTextColor={colors.textMuted}
+          keyboardType="decimal-pad"
+          style={[
+            styles.input,
+            {
+              backgroundColor: colors.surfaceMuted,
+              color: colors.text,
+              borderColor: colors.border,
+            },
+          ]}
+        />
+
+        <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+          Alert Threshold
+        </Text>
+        <View style={styles.thresholdRow}>
+          {THRESHOLD_PRESETS.map((pct) => {
+            const active = alertThresholdPct === pct;
+            return (
+              <Pressable
+                key={pct}
+                onPress={() => setAlertThresholdPct(pct)}
+                style={[
+                  styles.thresholdChip,
+                  {
+                    backgroundColor: active
+                      ? colors.warningSoft
+                      : colors.surfaceMuted,
+                    borderColor: active
+                      ? colors.warning
+                      : colors.borderSubtle,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.thresholdText,
+                    { color: active ? colors.warning : colors.textSecondary },
+                  ]}
+                >
+                  {pct}%
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </BottomSheetModal>
+
+      {/* Edit Vault Modal (Rename, Adjust Balance, Archive, Delete) */}
+      <BottomSheetModal
+        visible={editingAccount !== null}
+        onClose={() => setEditingAccount(null)}
+        title="Manage Vault"
+        subtitle={
+          editingAccount
+            ? `${editingAccount.type === 'EWALLET' ? 'E-Wallet' : editingAccount.type} • ${editingAccount.providerCode}`
+            : undefined
+        }
+        footer={
+          <View style={styles.modalActions}>
+            <Pressable
+              onPress={() => setEditingAccount(null)}
+              style={[
+                styles.modalBtn,
+                { backgroundColor: colors.surfaceMuted },
+              ]}
+            >
+              <Text style={[styles.modalBtnText, { color: colors.text }]}>
+                Cancel
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={handleSaveAccount}
+              style={[styles.modalBtn, { backgroundColor: colors.primary }]}
+            >
+              <Text style={[styles.modalBtnText, { color: '#FFFFFF' }]}>
+                Save Vault
+              </Text>
+            </Pressable>
+          </View>
+        }
+      >
+        {editingAccount ? (
+          <>
             <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
-              Monthly Limit (NPR)
+              Vault Name
             </Text>
             <TextInput
-              value={budgetAmountInput}
-              onChangeText={setBudgetAmountInput}
-              placeholder="e.g. 10,000"
+              value={accNameInput}
+              onChangeText={setAccNameInput}
+              placeholder="e.g. Nabil Bank Salary"
+              placeholderTextColor={colors.textMuted}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: colors.surfaceMuted,
+                  color: colors.text,
+                  borderColor: colors.border,
+                },
+              ]}
+            />
+
+            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+              Current Balance (NPR)
+            </Text>
+            <TextInput
+              value={accBalanceInput}
+              onChangeText={setAccBalanceInput}
+              placeholder="0"
               placeholderTextColor={colors.textMuted}
               keyboardType="decimal-pad"
               style={[
@@ -729,230 +839,69 @@ export default function BudgetsScreen() {
             />
 
             <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
-              Alert Threshold
+              Masked Account / Mobile Suffix (Optional)
             </Text>
-            <View style={styles.thresholdRow}>
-              {THRESHOLD_PRESETS.map((pct) => {
-                const active = alertThresholdPct === pct;
-                return (
-                  <Pressable
-                    key={pct}
-                    onPress={() => setAlertThresholdPct(pct)}
-                    style={[
-                      styles.thresholdChip,
-                      {
-                        backgroundColor: active
-                          ? colors.warningSoft
-                          : colors.surfaceMuted,
-                        borderColor: active
-                          ? colors.warning
-                          : colors.borderSubtle,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.thresholdText,
-                        { color: active ? colors.warning : colors.textSecondary },
-                      ]}
-                    >
-                      {pct}%
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            <View style={styles.modalActions}>
-              <Pressable
-                onPress={() => setBudgetModalOpen(false)}
-                style={[
-                  styles.modalBtn,
-                  { backgroundColor: colors.surfaceMuted },
-                ]}
-              >
-                <Text style={[styles.modalBtnText, { color: colors.text }]}>
-                  Cancel
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={handleSaveBudget}
-                style={[styles.modalBtn, { backgroundColor: colors.primary }]}
-              >
-                <Text style={[styles.modalBtnText, { color: '#FFFFFF' }]}>
-                  Save Budget
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      {/* Edit Vault Modal (Rename, Adjust Balance, Archive, Delete) */}
-      <Modal
-        visible={editingAccount !== null}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setEditingAccount(null)}
-      >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalOverlay}
-        >
-          {editingAccount && (
-            <View
+            <TextInput
+              value={accMaskedInput}
+              onChangeText={setAccMaskedInput}
+              placeholder="e.g. 4821"
+              placeholderTextColor={colors.textMuted}
               style={[
-                styles.modalSheet,
-                { backgroundColor: colors.surface, borderColor: colors.border },
+                styles.input,
+                {
+                  backgroundColor: colors.surfaceMuted,
+                  color: colors.text,
+                  borderColor: colors.border,
+                },
               ]}
-            >
-              <View style={styles.modalHeader}>
-                <View>
-                  <Text style={[styles.modalTitle, { color: colors.text }]}>
-                    Manage Vault
-                  </Text>
-                  <Text style={[styles.modalSub, { color: colors.textMuted }]}>
-                    {editingAccount.type === 'EWALLET'
-                      ? 'E-Wallet'
-                      : editingAccount.type}{' '}
-                    • {editingAccount.providerCode}
-                  </Text>
-                </View>
-                <Pressable onPress={() => setEditingAccount(null)} hitSlop={8}>
-                  <X size={19} color={colors.textMuted} />
-                </Pressable>
-              </View>
+            />
 
-              <Text
-                style={[styles.fieldLabel, { color: colors.textSecondary }]}
-              >
-                Vault Name
-              </Text>
-              <TextInput
-                value={accNameInput}
-                onChangeText={setAccNameInput}
-                placeholder="e.g. Nabil Bank Salary"
-                placeholderTextColor={colors.textMuted}
+            <View style={styles.vaultSecondaryRow}>
+              <Pressable
+                onPress={() => handleToggleArchiveAccount(editingAccount)}
                 style={[
-                  styles.input,
+                  styles.vaultSecondaryBtn,
                   {
                     backgroundColor: colors.surfaceMuted,
-                    color: colors.text,
-                    borderColor: colors.border,
+                    borderColor: colors.borderSubtle,
                   },
                 ]}
-              />
-
-              <Text
-                style={[styles.fieldLabel, { color: colors.textSecondary }]}
               >
-                Current Balance (NPR)
-              </Text>
-              <TextInput
-                value={accBalanceInput}
-                onChangeText={setAccBalanceInput}
-                placeholder="0"
-                placeholderTextColor={colors.textMuted}
-                keyboardType="decimal-pad"
+                <Archive size={15} color={colors.textSecondary} />
+                <Text
+                  style={[
+                    styles.vaultSecondaryText,
+                    { color: colors.textSecondary },
+                  ]}
+                >
+                  Archive Vault
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => handleDeleteAccount(editingAccount)}
                 style={[
-                  styles.input,
+                  styles.vaultSecondaryBtn,
                   {
-                    backgroundColor: colors.surfaceMuted,
-                    color: colors.text,
-                    borderColor: colors.border,
+                    backgroundColor: colors.expenseSoft,
+                    borderColor: colors.expense,
                   },
                 ]}
-              />
-
-              <Text
-                style={[styles.fieldLabel, { color: colors.textSecondary }]}
               >
-                Masked Account / Mobile Suffix (Optional)
-              </Text>
-              <TextInput
-                value={accMaskedInput}
-                onChangeText={setAccMaskedInput}
-                placeholder="e.g. 4821"
-                placeholderTextColor={colors.textMuted}
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: colors.surfaceMuted,
-                    color: colors.text,
-                    borderColor: colors.border,
-                  },
-                ]}
-              />
-
-              <View style={styles.vaultSecondaryRow}>
-                <Pressable
-                  onPress={() => handleToggleArchiveAccount(editingAccount)}
+                <Trash2 size={15} color={colors.expense} />
+                <Text
                   style={[
-                    styles.vaultSecondaryBtn,
-                    {
-                      backgroundColor: colors.surfaceMuted,
-                      borderColor: colors.borderSubtle,
-                    },
+                    styles.vaultSecondaryText,
+                    { color: colors.expense },
                   ]}
                 >
-                  <Archive size={15} color={colors.textSecondary} />
-                  <Text
-                    style={[
-                      styles.vaultSecondaryText,
-                      { color: colors.textSecondary },
-                    ]}
-                  >
-                    Archive Vault
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={() => handleDeleteAccount(editingAccount)}
-                  style={[
-                    styles.vaultSecondaryBtn,
-                    {
-                      backgroundColor: colors.expenseSoft,
-                      borderColor: colors.expense,
-                    },
-                  ]}
-                >
-                  <Trash2 size={15} color={colors.expense} />
-                  <Text
-                    style={[
-                      styles.vaultSecondaryText,
-                      { color: colors.expense },
-                    ]}
-                  >
-                    Delete
-                  </Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.modalActions}>
-                <Pressable
-                  onPress={() => setEditingAccount(null)}
-                  style={[
-                    styles.modalBtn,
-                    { backgroundColor: colors.surfaceMuted },
-                  ]}
-                >
-                  <Text style={[styles.modalBtnText, { color: colors.text }]}>
-                    Cancel
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={handleSaveAccount}
-                  style={[styles.modalBtn, { backgroundColor: colors.primary }]}
-                >
-                  <Text style={[styles.modalBtnText, { color: '#FFFFFF' }]}>
-                    Save Vault
-                  </Text>
-                </Pressable>
-              </View>
+                  Delete
+                </Text>
+              </Pressable>
             </View>
-          )}
-        </KeyboardAvoidingView>
-      </Modal>
+          </>
+        ) : null}
+      </BottomSheetModal>
     </SafeAreaView>
   );
 }
@@ -1184,35 +1133,10 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.45)',
-    justifyContent: 'flex-end',
-  },
-  modalSheet: {
-    borderTopLeftRadius: RADIUS.xl,
-    borderTopRightRadius: RADIUS.xl,
-    borderWidth: 1,
-    padding: SPACING.xl,
-    gap: 12,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  modalSub: {
-    fontSize: 12,
-    marginTop: 2,
-  },
   fieldLabel: {
     fontSize: 12,
     fontWeight: '700',
+    marginTop: 2,
   },
   catPickRow: {
     gap: 8,
@@ -1252,7 +1176,7 @@ const styles = StyleSheet.create({
   vaultSecondaryRow: {
     flexDirection: 'row',
     gap: 8,
-    marginTop: 2,
+    marginTop: 6,
   },
   vaultSecondaryBtn: {
     flex: 1,
@@ -1260,7 +1184,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 10,
+    paddingVertical: 11,
     borderRadius: RADIUS.md,
     borderWidth: 1,
   },
@@ -1271,11 +1195,12 @@ const styles = StyleSheet.create({
   modalActions: {
     flexDirection: 'row',
     gap: 10,
-    marginTop: 4,
   },
   modalBtn: {
     flex: 1,
     alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 46,
     paddingVertical: 12,
     borderRadius: RADIUS.md,
   },

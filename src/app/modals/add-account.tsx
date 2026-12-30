@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NEPALI_PROVIDER_PRESETS } from '@/db/presets';
 import { createAccount } from '@/db/repository';
 import type { NepaliProviderPreset } from '@/db/types';
@@ -22,6 +23,7 @@ import { RADIUS, SPACING } from '@/theme/theme';
 
 export default function AddAccountModal() {
   const { colors } = usePaisaPalTheme();
+  const insets = useSafeAreaInsets();
   const bumpRevision = usePaisaPalStore((s) => s.bumpRevision);
 
   const [type, setType] = useState<AccountType>('BANK');
@@ -73,11 +75,18 @@ export default function AddAccountModal() {
   return (
     <KeyboardAvoidingView
       style={[styles.container, { backgroundColor: colors.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
+      keyboardVerticalOffset={
+        Platform.OS === 'ios' ? insets.top + 44 : insets.top + 56
+      }
     >
       <ScrollView
-        contentContainerStyle={styles.scroll}
+        contentContainerStyle={[
+          styles.scroll,
+          { paddingBottom: insets.bottom + 36 },
+        ]}
         keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
       >
         <Text style={[styles.label, { color: colors.textSecondary }]}>
           Vault Type
