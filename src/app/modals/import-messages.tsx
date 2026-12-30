@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,6 +16,7 @@ import {
   BellRing,
   CheckCircle2,
   ClipboardPaste,
+  ExternalLink,
   MessageSquareText,
   ScanSearch,
   ShieldAlert,
@@ -84,6 +87,9 @@ export default function ImportMessagesModal() {
   const nepaliDigits = usePaisaPalStore((s) => s.nepaliDigits);
   const revision = usePaisaPalStore((s) => s.revision);
   const bumpRevision = usePaisaPalStore((s) => s.bumpRevision);
+  const notifyPermissionsChanged = usePaisaPalStore(
+    (s) => s.notifyPermissionsChanged
+  );
 
   const [tab, setTab] = useState<'AUTO' | 'PASTE'>('AUTO');
   const [selectedDays, setSelectedDays] = useState<number | null>(90);
@@ -92,6 +98,7 @@ export default function ImportMessagesModal() {
   const [scanStageLabel, setScanStageLabel] = useState('Reading SMS inbox...');
   const [lastReport, setLastReport] = useState<IngestReport | null>(null);
   const [permTick, setPermTick] = useState(0);
+  const autoPromptedRef = useRef(false);
 
   // Paste & Rule Trainer tab state
   const [senderInput, setSenderInput] = useState('');
@@ -196,36 +203,116 @@ export default function ImportMessagesModal() {
     setRuleSavedBanner(`Rule saved: "${pattern}" → ${catName} (${ruleType})`);
   };
 
-  const handleRequestSms = async () => {
-    const ok = await AndroidSmsReader.requestPermissionsAsync();
-    setPermTick((t) => t + 1);
-    if (!ok) {
+  const handleRequestSms = useCallback(async (): Promise<boolean> => {
+    if (!smsAvailable) {
       Alert.alert(
-        'Permission Needed',
-        'Enable SMS permission in Android settings to scan Nepali bank messages locally, or use the Paste SMS tab.'
+        'Android Build Required',
+        'Automatic SMS scanning works on an installed Android APK build. Use the "Test & Train Rule" tab to paste and import alerts here.'
+      );
+      return false;
+    }
+
+    const status = await AndroidSmsReader.requestPermissionsDetailedAsync();
+    const granted = status === 'granted' || AndroidSmsReader.hasPermissions();
+    setPermTick((t) => t + 1);
+
+    if (granted) {
+      notifyPermissionsChanged();
+      return true;
+    }
+
+    if (status === 'never_ask_again') {
+      Alert.alert(
+        'Enable SMS in Android Settings',
+        'Android blocked the SMS permission dialog or marked it as a Restricted Setting (common on sideloaded APKs).\n\n1. Open App Settings below.\n2. On Android 13+, tap the 3-dot menu (⋮) top-right → "Allow restricted settings".\n3. Go to Permissions → SMS → Allow.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Open App Settings',
+            onPress: () => {
+              void AndroidSmsReader.openAppSettingsAsync();
+            },
+          },
+        ]
       );
     } else {
-      AndroidSmsReader.startListening();
+      Alert.alert(
+        'SMS Permission Needed',
+        'Grant SMS permission so PaisaPal can read Nepali bank alerts locally on your device, or switch to the "Test & Train Rule" tab.',
+        [
+          { text: 'Not Now', style: 'cancel' },
+          {
+            text: 'Open App Settings',
+            onPress: () => {
+              void AndroidSmsReader.openAppSettingsAsync();
+            },
+          },
+        ]
+      );
     }
-  };
+
+    return false;
+  }, [smsAvailable, notifyPermissionsChanged]);
+
+  // Refresh permission badges automatically whenever returning from Android Settings
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        setPermTick((t) => t + 1);
+        notifyPermissionsChanged();
+      }
+    });
+    return () => sub.remove();
+  }, [notifyPermissionsChanged]);
+
+  // Proactively ask for SMS permission beforehand when opening the Android Auto-Sync message section
+  useEffect(() => {
+    if (
+      tab === 'AUTO' &&
+      smsAvailable &&
+      !smsGranted &&
+      !autoPromptedRef.current
+    ) {
+      autoPromptedRef.current = true;
+      Alert.alert(
+        'Allow SMS Permission First?',
+        'PaisaPal needs Android SMS permission before scanning your bank messages. All parsing runs 100% offline on your phone and OTPs/MPINs are dropped immediately.',
+        [
+          { text: 'Not Now', style: 'cancel' },
+          {
+            text: 'Allow SMS Access',
+            onPress: () => {
+              void handleRequestSms();
+            },
+          },
+        ]
+      );
+    }
+  }, [tab, smsAvailable, smsGranted, handleRequestSms]);
 
   const handleOpenNotifSettings = () => {
     const opened = AndroidNotificationListener.openSettings();
     if (!opened) {
       Alert.alert(
         'Android Dev Build Required',
-        'Notification Listener runs inside an Android Development Build / APK. Use the Paste SMS tab to test any Nepali bank or e-wallet alert right now.'
+        'Notification Listener runs inside an Android Development Build / APK. Use the Test & Train Rule tab to test any Nepali bank or e-wallet alert right now.'
       );
     }
   };
 
   const handleScanInbox = async () => {
-    if (!smsAvailable || !smsGranted) {
+    if (!smsAvailable) {
       Alert.alert(
-        'SMS Access Required',
-        'Grant SMS permission on an Android Development Build to scan your inbox, or switch to the Paste SMS tab to import messages manually.'
+        'Android Build Required',
+        'SMS inbox scanning requires an installed Android APK build. Switch to the "Test & Train Rule" tab to paste messages here.'
       );
       return;
+    }
+
+    // Automatically request permission beforehand if user taps Scan before enabling SMS
+    if (!AndroidSmsReader.hasPermissions()) {
+      const granted = await handleRequestSms();
+      if (!granted) return;
     }
 
     setScanning(true);
@@ -402,6 +489,23 @@ export default function ImportMessagesModal() {
               dropped immediately and never saved or uploaded. Both permissions
               are optional — you can always use manual entry or Paste SMS.
             </Text>
+            {Platform.OS === 'android' && (!smsGranted || !notifEnabled) && (
+              <Pressable
+                onPress={() => void AndroidSmsReader.openAppSettingsAsync()}
+                style={[
+                  styles.settingsHelperBtn,
+                  { borderColor: colors.border },
+                ]}
+              >
+                <ExternalLink size={13} color={colors.primary} />
+                <Text
+                  style={[styles.settingsHelperText, { color: colors.primary }]}
+                >
+                  Restricted on Android 13+? Open App Info (⋮ → Allow restricted
+                  settings)
+                </Text>
+              </Pressable>
+            )}
           </View>
 
           {/* Android Permission Cards */}
@@ -433,7 +537,7 @@ export default function ImportMessagesModal() {
                 </Text>
               </View>
               <Pressable
-                onPress={handleRequestSms}
+                onPress={() => void handleRequestSms()}
                 style={[
                   styles.statusBtn,
                   {
@@ -1153,6 +1257,17 @@ const styles = StyleSheet.create({
   },
   disclosureTitle: { fontSize: 13, fontWeight: '800' },
   disclosureBody: { fontSize: 12, lineHeight: 17 },
+  settingsHelperBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+  },
+  settingsHelperText: { flex: 1, fontSize: 11, fontWeight: '700', lineHeight: 15 },
   manualFallbackBtn: {
     alignSelf: 'flex-start',
     marginTop: 4,

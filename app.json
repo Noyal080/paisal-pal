@@ -13,6 +13,7 @@
     },
     "android": {
       "package": "com.paisapal.finance",
+      "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#064E3B",
         "foregroundImage": "./assets/android-icon-foreground.png",

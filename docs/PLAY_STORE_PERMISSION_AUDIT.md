@@ -59,7 +59,21 @@ Because PaisaPal transmits **zero bytes** off the device (excluding dev-client M
 
 ---
 
-## 5. Pre-Release Physical Device Verification Checklist
+## 5. Sideloaded `.apk` Security Warning & Android 13+ Restricted Settings
+
+When installing an EAS `preview` `.apk` directly (outside Google Play), Android often displays two OS-level security gates **because the APK declares `READ_SMS`, `RECEIVE_SMS`, and `NotificationListenerService` without being signed/distributed through Google Play**:
+
+1. **During APK Install ("Unsafe app blocked" / "Blocked by Play Protect")**
+   - This is Google Play Protect flagging an unknown sideloaded APK that requests SMS/Notification permissions — not a build or code defect.
+   - **To install for personal testing:** Tap **More details** → **Install anyway**.
+   - **To eliminate this warning for testers:** Distribute an `.aab` (`npm run build:aab`) via **Google Play Console → Internal Testing** track so Google Play signs and trusts the build.
+2. **When Enabling SMS or Notification Access on Android 13/14/15+ ("Restricted setting")**
+   - Android grays out Notification Access (and on Android 15+, SMS permission) for sideloaded APKs with *"For your security, this setting is currently unavailable"*.
+   - **How to allow it:** Open **Android Settings → Apps → PaisaPal → tap the 3-dot menu (`⋮`) in the top-right → "Allow restricted settings"** → unlock with PIN/fingerprint → return to PaisaPal and grant SMS / Notification Access.
+
+---
+
+## 6. Pre-Release Physical Device Verification Checklist
 
 - [ ] Test Airplane Mode end-to-end (Dashboard, AD/BS toggle, Ledger, Vaults/Budgets, CSV export, Encrypted Backup/Restore, PIN/Biometric Lock).
 - [ ] Verify SMS permission grant, denial, and revocation recovery without crashes.

@@ -1,4 +1,4 @@
-import { PermissionsAndroid, Platform } from 'react-native';
+import { Linking, PermissionsAndroid, Platform } from 'react-native';
 import {
   requireOptionalNativeModule,
   type EventSubscription,
@@ -10,6 +10,12 @@ export interface NativeSmsItem {
   body: string;
   receivedAt: number;
 }
+
+export type SmsPermissionRequestStatus =
+  | 'granted'
+  | 'denied'
+  | 'never_ask_again'
+  | 'unavailable';
 
 interface AndroidSmsReaderNativeModule {
   hasSmsPermissions(): boolean;
@@ -47,21 +53,48 @@ export const AndroidSmsReader = {
     }
   },
 
-  async requestPermissionsAsync(): Promise<boolean> {
-    if (Platform.OS !== 'android') return false;
+  async requestPermissionsDetailedAsync(): Promise<SmsPermissionRequestStatus> {
+    if (Platform.OS !== 'android' || !nativeModule) return 'unavailable';
+    if (this.hasPermissions()) return 'granted';
+
     try {
       const result = await PermissionsAndroid.requestMultiple([
         PermissionsAndroid.PERMISSIONS.READ_SMS,
         PermissionsAndroid.PERMISSIONS.RECEIVE_SMS,
       ]);
-      return (
-        result[PermissionsAndroid.PERMISSIONS.READ_SMS] ===
-          PermissionsAndroid.RESULTS.GRANTED &&
-        result[PermissionsAndroid.PERMISSIONS.RECEIVE_SMS] ===
-          PermissionsAndroid.RESULTS.GRANTED
-      );
+      const readStatus = result[PermissionsAndroid.PERMISSIONS.READ_SMS];
+      const receiveStatus = result[PermissionsAndroid.PERMISSIONS.RECEIVE_SMS];
+
+      if (
+        readStatus === PermissionsAndroid.RESULTS.GRANTED &&
+        receiveStatus === PermissionsAndroid.RESULTS.GRANTED
+      ) {
+        return 'granted';
+      }
+
+      if (
+        readStatus === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN ||
+        receiveStatus === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN
+      ) {
+        return 'never_ask_again';
+      }
+
+      return 'denied';
     } catch {
-      return false;
+      return 'denied';
+    }
+  },
+
+  async requestPermissionsAsync(): Promise<boolean> {
+    const status = await this.requestPermissionsDetailedAsync();
+    return status === 'granted';
+  },
+
+  async openAppSettingsAsync(): Promise<void> {
+    try {
+      await Linking.openSettings();
+    } catch {
+      // Ignore if settings cannot be opened on unsupported platforms
     }
   },
 
@@ -70,12 +103,12 @@ export const AndroidSmsReader = {
     limit = 500,
     offset = 0
   ): Promise<NativeSmsItem[]> {
-    if (!nativeModule) return [];
+    if (!nativeModule || !this.hasPermissions()) return [];
     return nativeModule.readInboxMessagesAsync(sinceTimestampMs, limit, offset);
   },
 
   startListening(): boolean {
-    if (!nativeModule) return false;
+    if (!nativeModule || !this.hasPermissions()) return false;
     return nativeModule.startListening();
   },
 

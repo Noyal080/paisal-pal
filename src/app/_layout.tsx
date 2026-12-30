@@ -1,6 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
-import { Stack } from 'expo-router';
+import { router, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppLockGate } from '@/components/AppLockGate';
@@ -10,12 +10,27 @@ import { usePaisaPalStore } from '@/store/usePaisaPalStore';
 
 export default function RootLayout() {
   const isReady = usePaisaPalStore((s) => s.isReady);
+  const isLocked = usePaisaPalStore((s) => s.isLocked);
+  const onboardingCompleted = usePaisaPalStore((s) => s.onboardingCompleted);
   const initApp = usePaisaPalStore((s) => s.initApp);
   const { colors, isDark } = usePaisaPalTheme();
+  const onboardingLaunchedRef = useRef(false);
 
   useEffect(() => {
     initApp();
   }, [initApp]);
+
+  useEffect(() => {
+    if (
+      isReady &&
+      !isLocked &&
+      !onboardingCompleted &&
+      !onboardingLaunchedRef.current
+    ) {
+      onboardingLaunchedRef.current = true;
+      router.push('/modals/onboarding-permissions');
+    }
+  }, [isReady, isLocked, onboardingCompleted]);
 
   useAutoIngest(isReady);
 
@@ -108,6 +123,14 @@ export default function RootLayout() {
             headerStyle: { backgroundColor: colors.surface },
             headerTintColor: colors.text,
             headerShadowVisible: false,
+          }}
+        />
+        <Stack.Screen
+          name="modals/onboarding-permissions"
+          options={{
+            presentation: 'fullScreenModal',
+            headerShown: false,
+            gestureEnabled: false,
           }}
         />
       </Stack>

@@ -34,6 +34,10 @@ interface PaisaPalState {
   pinLength: number;
   isLocked: boolean;
 
+  // Onboarding & runtime Android permission sync
+  onboardingCompleted: boolean;
+  permissionsTick: number;
+
   initApp: () => void;
   reloadPreferences: () => void;
   setCalendarMode: (mode: CalendarMode) => void;
@@ -44,6 +48,8 @@ interface PaisaPalState {
   shiftActiveMonth: (delta: number) => void;
   resetToCurrentMonth: () => void;
   bumpRevision: () => void;
+  completeOnboarding: () => void;
+  notifyPermissionsChanged: () => void;
 
   applyLockSettings: (snapshot: LockSettingsSnapshot) => void;
   lockApp: () => void;
@@ -64,6 +70,8 @@ export const usePaisaPalStore = create<PaisaPalState>((set, get) => ({
   lockTimeoutSec: 0,
   pinLength: 4,
   isLocked: false,
+  onboardingCompleted: true,
+  permissionsTick: 0,
 
   initApp: () => {
     if (get().isReady) return;
@@ -82,6 +90,8 @@ export const usePaisaPalStore = create<PaisaPalState>((set, get) => ({
     const themeMode: ThemeMode =
       savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'system';
 
+    const onboardingCompleted = getPreference('onboarding_completed') === '1';
+
     const lockPrefs = readLockPreferencesSync();
 
     set({
@@ -96,6 +106,7 @@ export const usePaisaPalStore = create<PaisaPalState>((set, get) => ({
       lockTimeoutSec: lockPrefs.timeoutSec,
       pinLength: lockPrefs.pinLength,
       isLocked: lockPrefs.enabled,
+      onboardingCompleted,
       revision: get().revision + 1,
     });
   },
@@ -189,6 +200,15 @@ export const usePaisaPalStore = create<PaisaPalState>((set, get) => ({
 
   bumpRevision: () => {
     set((state) => ({ revision: state.revision + 1 }));
+  },
+
+  completeOnboarding: () => {
+    setPreference('onboarding_completed', '1');
+    set({ onboardingCompleted: true });
+  },
+
+  notifyPermissionsChanged: () => {
+    set((state) => ({ permissionsTick: state.permissionsTick + 1 }));
   },
 
   applyLockSettings: (snapshot) => {
